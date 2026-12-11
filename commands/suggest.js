@@ -1,15 +1,11 @@
-const { SlashCommandBuilder, EmbedBuilder, ChannelType, MessageFlags } = require('discord.js');
-const { getGuildConfig, getConfiguredChannel, autocompleteSuggestionTags } = require('../utils/guildConfig');
+const { SlashCommandBuilder, EmbedBuilder, ChannelFlags, ChannelType, MessageFlags } = require('discord.js');
+const { getConfiguredChannel } = require('../utils/guildConfig');
 const { truncate } = require('../utils/format');
 
-// Finds the forum tag matching a suggestion tag, creating it on the forum if there's room.
-async function getForumTag(forum, name) {
-  const find = (tags) => tags.find((tag) => tag.name.toLowerCase() === name.toLowerCase());
-  const existing = find(forum.availableTags);
-  if (existing || forum.availableTags.length >= 20) return existing;
-
-  const updated = await forum.setAvailableTags([...forum.availableTags, { name }]).catch(() => null);
-  return updated ? find(updated.availableTags) : undefined;
+// Tags members can pick: the suggestions forum's own tags, minus moderator-only ones like "Accepted".
+async function getPickableTags(guild) {
+  const channel = await getConfiguredChannel(guild, 'suggestions');
+  return channel?.type === ChannelType.GuildForum ? channel.availableTags.filter((tag) => !tag.moderated) : [];
 }
 
 module.exports = {
@@ -17,19 +13,26 @@ module.exports = {
     .setName('suggest')
     .setDescription('Submit a suggestion.')
     .addStringOption((opt) =>
-      opt.setName('tag').setDescription('What your suggestion is about').setRequired(true).setAutocomplete(true)
+      opt.setName('suggestion').setDescription('Your suggestion').setRequired(true).setMaxLength(3000)
     )
     .addStringOption((opt) =>
-      opt.setName('suggestion').setDescription('Your suggestion').setRequired(true).setMaxLength(3000)
+      opt.setName('tag').setDescription('What your suggestion is about').setAutocomplete(true)
     ),
 
-  autocomplete: autocompleteSuggestionTags,
+  async autocomplete(interaction) {
+    const query = interaction.options.getFocused().toLowerCase();
+    const tags = await getPickableTags(interaction.guild);
+    await interaction.respond(
+      tags
+        .filter((tag) => tag.name.toLowerCase().includes(query))
+        .slice(0, 25)
+        .map((tag) => ({ name: tag.name, value: tag.name }))
+    );
+  },
 
   async execute(interaction) {
-    const { suggestionTags } = await getGuildConfig(interaction.guild.id);
-    const input = interaction.options.getString('tag');
-    const tag = suggestionTags.find((existing) => existing.toLowerCase() === input.toLowerCase());
     const suggestion = interaction.options.getString('suggestion');
+    const input = interaction.options.getString('tag');
     const channel = await getConfiguredChannel(interaction.guild, 'suggestions');
 
     if (!channel) {
@@ -38,11 +41,14 @@ module.exports = {
         flags: MessageFlags.Ephemeral,
       });
     }
-    if (!tag) {
+
+    const isForum = channel.type === ChannelType.GuildForum;
+    const tags = await getPickableTags(interaction.guild);
+    const tag = input && tags.find((existing) => existing.name.toLowerCase() === input.toLowerCase());
+    const needsTag = isForum && !tag && (input || channel.flags.has(ChannelFlags.RequireTag));
+    if (needsTag && tags.length) {
       return interaction.reply({
-        content: suggestionTags.length
-          ? `❌ Unknown tag. Pick one of: ${suggestionTags.map((existing) => `\`${existing}\``).join(', ')}`
-          : '❌ There are no suggestion tags yet. An admin can add some with `/config suggestion_tags add`.',
+        content: `❌ Pick one of these tags: ${tags.map((existing) => `\`${existing.name}\``).join(', ')}`,
         flags: MessageFlags.Ephemeral,
       });
     }
@@ -51,19 +57,18 @@ module.exports = {
 
     const embed = new EmbedBuilder()
       .setAuthor({ name: interaction.member.displayName, iconURL: interaction.user.displayAvatarURL() })
-      .setTitle(`💡 Suggestion: ${tag}`)
+      .setTitle(tag ? `💡 Suggestion: ${tag.name}` : '💡 Suggestion')
       .setDescription(suggestion)
       .setColor('#f5930a')
       .setFooter({ text: `User ID: ${interaction.user.id}` })
       .setTimestamp();
 
     let message;
-    if (channel.type === ChannelType.GuildForum) {
-      const forumTag = await getForumTag(channel, tag);
+    if (isForum) {
       const thread = await channel.threads.create({
         name: truncate(suggestion.replace(/\s+/g, ' '), 100),
         message: { embeds: [embed] },
-        appliedTags: forumTag ? [forumTag.id] : [],
+        appliedTags: tag ? [tag.id] : [],
       });
       message = await thread.fetchStarterMessage();
     } else {

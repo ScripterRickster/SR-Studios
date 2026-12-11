@@ -26,7 +26,7 @@ module.exports = {
       return runCommand(client.commands.get(interaction.commandName), interaction, client);
     }
 
-    // Autocomplete for options like suggestion tags
+    // Autocomplete for options like the /suggest forum tag
     if (interaction.isAutocomplete()) {
       try {
         await client.commands.get(interaction.commandName)?.autocomplete?.(interaction);

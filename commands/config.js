@@ -9,10 +9,9 @@ const {
   CHANNEL_TYPES,
   getGuildConfig,
   updateGuildConfig,
-  autocompleteSuggestionTags,
 } = require('../utils/guildConfig');
+const { ensureHoneypotWarning } = require('../utils/honeypot');
 
-const MAX_SUGGESTION_TAGS = 20; // forum channels allow at most 20 tags
 const channelTypeChoices = Object.entries(CHANNEL_TYPES).map(([value, name]) => ({ name, value }));
 
 const reply = (interaction, content) => interaction.reply({ content, flags: MessageFlags.Ephemeral });
@@ -34,8 +33,7 @@ const handlers = {
             `**Category:** ${config.ticketCategoryId ? `<#${config.ticketCategoryId}>` : 'Not set'}\n` +
             `**Support Role:** ${config.supportRoleId ? `<@&${config.supportRoleId}>` : 'Not set'}`,
         },
-        { name: 'Verified Roles', value: config.verifiedRoleIds.map((id) => `<@&${id}>`).join(', ') || 'None' },
-        { name: 'Suggestion Tags', value: config.suggestionTags.map((tag) => `\`${tag}\``).join(', ') || 'None' }
+        { name: 'Verified Roles', value: config.verifiedRoleIds.map((id) => `<@&${id}>`).join(', ') || 'None' }
       )
       .setColor('#00b0f4');
 
@@ -49,16 +47,36 @@ const handlers = {
       return reply(interaction, '❌ Only the Suggestions channel can be a forum channel.');
     }
 
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     await updateGuildConfig(interaction.guild.id, { $set: { [`channels.${type}`]: channel.id } });
 
-    const canPost = channel
-      .permissionsFor(interaction.guild.members.me)
-      .has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks]);
-    await reply(
-      interaction,
-      `✅ ${CHANNEL_TYPES[type]} will now be sent to ${channel}.` +
-        (canPost ? '' : "\n⚠️ I'm missing the View Channel, Send Messages or Embed Links permission there.")
-    );
+    const honeypot = type === 'honeypot';
+    const me = interaction.guild.members.me;
+    const lines = [
+      honeypot
+        ? `✅ ${channel} is now the honeypot channel. Members without Manage Messages who post there will be softbanned.`
+        : `✅ ${CHANNEL_TYPES[type]} will now be sent to ${channel}.`,
+    ];
+
+    const needed = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks];
+    if (honeypot) needed.push(PermissionFlagsBits.ReadMessageHistory);
+    if (!channel.permissionsFor(me).has(needed)) {
+      lines.push(
+        `⚠️ I'm missing the View Channel, Send Messages, Embed Links${honeypot ? ' or Read Message History' : ''} permission there.`
+      );
+    } else if (honeypot) {
+      try {
+        await ensureHoneypotWarning(interaction.guild);
+      } catch (err) {
+        console.error('❌ Failed to post the honeypot warning:', err);
+        lines.push("⚠️ I couldn't post the warning message there.");
+      }
+    }
+    if (honeypot && !me.permissions.has(PermissionFlagsBits.BanMembers)) {
+      lines.push('⚠️ I need the Ban Members permission to softban people who post there.');
+    }
+
+    await interaction.editReply(lines.join('\n'));
   },
 
   async clear_channel(interaction) {
@@ -105,33 +123,6 @@ const handlers = {
       const role = interaction.options.getRole('role');
       await updateGuildConfig(interaction.guild.id, { $pull: { verifiedRoleIds: role.id } });
       await reply(interaction, `✅ Verified members will no longer get ${role}.`);
-    },
-  },
-
-  suggestion_tags: {
-    async add(interaction) {
-      const name = interaction.options.getString('name').trim();
-      const { suggestionTags } = await getGuildConfig(interaction.guild.id);
-      if (!name) return reply(interaction, '❌ The tag name cannot be empty.');
-      if (suggestionTags.some((tag) => tag.toLowerCase() === name.toLowerCase())) {
-        return reply(interaction, `❌ The tag \`${name}\` already exists.`);
-      }
-      if (suggestionTags.length >= MAX_SUGGESTION_TAGS) {
-        return reply(interaction, `❌ You can have at most ${MAX_SUGGESTION_TAGS} suggestion tags.`);
-      }
-
-      await updateGuildConfig(interaction.guild.id, { $push: { suggestionTags: name } });
-      await reply(interaction, `✅ Added the suggestion tag \`${name}\`.`);
-    },
-
-    async remove(interaction) {
-      const name = interaction.options.getString('name');
-      const { suggestionTags } = await getGuildConfig(interaction.guild.id);
-      const tag = suggestionTags.find((existing) => existing.toLowerCase() === name.toLowerCase());
-      if (!tag) return reply(interaction, `❌ There is no suggestion tag called \`${name}\`.`);
-
-      await updateGuildConfig(interaction.guild.id, { $pull: { suggestionTags: tag } });
-      await reply(interaction, `✅ Removed the suggestion tag \`${tag}\`.`);
     },
   },
 };
@@ -201,30 +192,7 @@ module.exports = {
             .setDescription('Stop giving a role on verification.')
             .addRoleOption((opt) => opt.setName('role').setDescription('Role to stop giving').setRequired(true))
         )
-    )
-    .addSubcommandGroup((group) =>
-      group
-        .setName('suggestion_tags')
-        .setDescription('Tags members pick from when using /suggest.')
-        .addSubcommand((sub) =>
-          sub
-            .setName('add')
-            .setDescription('Add a suggestion tag.')
-            .addStringOption((opt) =>
-              opt.setName('name').setDescription('Tag name').setRequired(true).setMaxLength(20)
-            )
-        )
-        .addSubcommand((sub) =>
-          sub
-            .setName('remove')
-            .setDescription('Remove a suggestion tag.')
-            .addStringOption((opt) =>
-              opt.setName('name').setDescription('Tag to remove').setRequired(true).setAutocomplete(true)
-            )
-        )
     ),
-
-  autocomplete: autocompleteSuggestionTags,
 
   async execute(interaction) {
     const group = interaction.options.getSubcommandGroup();

@@ -1,5 +1,6 @@
 const { EmbedBuilder, Events } = require('discord.js');
 const { formatTimestamp, truncate } = require('../utils/format');
+const { isHoneypotWarning, ensureHoneypotWarning } = require('../utils/honeypot');
 const { sendLog } = require('../utils/logs');
 
 const deletedEmbed = () => new EmbedBuilder().setFooter({ text: formatTimestamp() }).setColor('#ff0000');
@@ -7,6 +8,9 @@ const deletedEmbed = () => new EmbedBuilder().setFooter({ text: formatTimestamp(
 module.exports = {
   name: Events.MessageDelete,
   async execute(message) {
+    if (!message.partial && message.inGuild() && isHoneypotWarning(message)) {
+      return ensureHoneypotWarning(message.guild);
+    }
     if (message.partial || !message.inGuild() || message.author.bot) return;
 
     const embeds = [];

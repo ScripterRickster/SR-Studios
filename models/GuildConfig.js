@@ -9,6 +9,5 @@ module.exports = mongoose.model(
     ticketCategoryId: String,
     supportRoleId: String,
     verifiedRoleIds: { type: [String], default: [] },
-    suggestionTags: { type: [String], default: [] },
   })
 );

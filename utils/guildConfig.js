@@ -8,6 +8,7 @@ const CHANNEL_TYPES = {
   ticketLogs: 'Ticket Logs',
   bugReports: 'Bug Reports',
   suggestions: 'Suggestions',
+  honeypot: 'Honeypot',
 };
 
 // Configs only change through this module, so they can be cached instead of queried on every event.
@@ -17,7 +18,6 @@ const withDefaults = (guildId, doc) => ({
   guildId,
   channels: {},
   verifiedRoleIds: [],
-  suggestionTags: [],
   ...doc,
 });
 
@@ -40,21 +40,9 @@ async function getConfiguredChannel(guild, type) {
   return guild.channels.cache.get(channels[type]) ?? null;
 }
 
-async function autocompleteSuggestionTags(interaction) {
-  const { suggestionTags } = await getGuildConfig(interaction.guild.id);
-  const query = interaction.options.getFocused().toLowerCase();
-  await interaction.respond(
-    suggestionTags
-      .filter((tag) => tag.toLowerCase().includes(query))
-      .slice(0, 25)
-      .map((tag) => ({ name: tag, value: tag }))
-  );
-}
-
 module.exports = {
   CHANNEL_TYPES,
   getGuildConfig,
   updateGuildConfig,
   getConfiguredChannel,
-  autocompleteSuggestionTags,
 };
