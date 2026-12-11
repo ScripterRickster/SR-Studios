@@ -61,6 +61,7 @@ function sendPage(res, status, title, message) {
     <nav aria-label="Legal">
       <a href="/privacy">Privacy Policy</a>
       <a href="/terms">Terms of Service</a>
+      <a href="/license">Asset License</a>
     </nav>
   </footer>
 </body>

@@ -45,22 +45,13 @@ async function loadStatus() {
 }
 
 async function loadCommands() {
-  const container = document.getElementById('command-groups');
-  if (!container) return;
+  const list = document.getElementById('command-list');
+  if (!list) return;
 
   try {
     const commands = await (await fetch('/api/commands')).json();
-    const groups = [
-      ['For everyone', commands.filter((command) => !command.staffOnly)],
-      ['For staff', commands.filter((command) => command.staffOnly)],
-    ];
-
-    container.replaceChildren();
-    for (const [title, group] of groups) {
-      if (!group.length) continue;
-
-      const list = element('ul', 'command-list');
-      for (const command of group) {
+    list.replaceChildren(
+      ...commands.map((command) => {
         const item = element('li', 'command');
         item.append(element('code', null, `/${command.name}`), element('p', null, command.description));
         if (command.subcommands.length) {
@@ -68,12 +59,11 @@ async function loadCommands() {
           subcommands.append(...command.subcommands.map((sub) => element('span', 'chip', sub)));
           item.append(subcommands);
         }
-        list.append(item);
-      }
-      container.append(element('h3', null, title), list);
-    }
+        return item;
+      })
+    );
   } catch {
-    container.replaceChildren(element('p', 'muted', "Couldn't load the command list."));
+    list.replaceChildren(element('li', 'muted', "Couldn't load the command list."));
   }
 }
 

@@ -2,7 +2,7 @@ const express = require("express");
 const path = require("path");
 const { ApplicationCommandOptionType } = require("discord.js");
 const createVerificationRouter = require("./verification");
-const { isVerificationConfigured } = require("../utils/verification");
+const { isVerificationConfigured, missingVerificationEnv } = require("../utils/verification");
 
 const WEBSITE_DIR = path.join(__dirname, "..", "website");
 
@@ -39,15 +39,15 @@ function startWebServer(client) {
   });
 
   server.get("/api/commands", (req, res) => {
-    const commands = client.commands.map(({ data }) => {
-      const json = data.toJSON();
-      return {
+    const commands = client.commands
+      .map(({ data }) => data.toJSON())
+      // staff commands (ones with default member permissions) stay private
+      .filter((json) => json.default_member_permissions == null)
+      .map((json) => ({
         name: json.name,
         description: json.description,
-        staffOnly: json.default_member_permissions != null,
         subcommands: subcommandNames(json.options),
-      };
-    });
+      }));
     res.json(commands.sort((a, b) => a.name.localeCompare(b.name)));
   });
 
@@ -55,7 +55,7 @@ function startWebServer(client) {
   if (isVerificationConfigured()) {
     server.use("/verify", createVerificationRouter(client));
   } else {
-    console.warn("⚠️ Roblox verification is disabled: set publicurl, botclientsecret, robloxclientid and robloxclientsecret.");
+    console.warn(`⚠️ Roblox verification is disabled. Missing environment variables: ${missingVerificationEnv().join(", ")}`);
   }
 
   const PORT = process.env.PORT || 3000;

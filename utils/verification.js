@@ -3,7 +3,9 @@ const { sendLog } = require('./logs');
 
 const REQUIRED_ENV = ['publicurl', 'botclientid', 'botclientsecret', 'robloxclientid', 'robloxclientsecret'];
 
-const isVerificationConfigured = () => REQUIRED_ENV.every((key) => process.env[key]);
+const missingVerificationEnv = () => REQUIRED_ENV.filter((key) => !process.env[key]);
+
+const isVerificationConfigured = () => missingVerificationEnv().length === 0;
 
 const getBaseUrl = () => process.env.publicurl?.replace(/\/+$/, '');
 
@@ -46,6 +48,7 @@ async function verifyInAllGuilds(client, link) {
 }
 
 module.exports = {
+  missingVerificationEnv,
   isVerificationConfigured,
   getBaseUrl,
   robloxProfileUrl,
