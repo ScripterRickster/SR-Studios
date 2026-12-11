@@ -2,123 +2,62 @@ const {
   SlashCommandBuilder,
   EmbedBuilder,
   ActionRowBuilder,
-  TextInputBuilder,
-  ModalBuilder,
-  TextInputStyle,
+  ButtonBuilder,
+  ButtonStyle,
+  MessageFlags,
 } = require('discord.js');
-
-const noblox = require('noblox.js');
-
-const activeVerifications = new Map(); // For temporary session tracking
+const RobloxLink = require('../models/RobloxLink');
+const {
+  isVerificationConfigured,
+  getBaseUrl,
+  robloxProfileUrl,
+  applyVerifiedRoles,
+  logVerification,
+} = require('../utils/verification');
 
 module.exports = {
   data: new SlashCommandBuilder()
     .setName('verify')
     .setDescription('Links your Discord with your Roblox account'),
 
+  // Also runs when the old verification panel's "verifybutton" is clicked.
   async execute(interaction) {
-    const modal = new ModalBuilder()
-      .setCustomId('robloxVerifyModal')
-      .setTitle('Roblox Verification');
-
-    const usernameInput = new TextInputBuilder()
-      .setCustomId('robloxUsername')
-      .setLabel('Enter your Roblox username')
-      .setStyle(TextInputStyle.Short)
-      .setRequired(true);
-
-    const row = new ActionRowBuilder().addComponents(usernameInput);
-    modal.addComponents(row);
-
-    await interaction.showModal(modal);
-  },
-
-  async handleModal(interaction) {
-    const robloxUsername = interaction.fields.getTextInputValue('robloxUsername');
-
-    try {
-      const userId = await noblox.getIdFromUsername(robloxUsername);
-      const code = `VERIFY-${Math.floor(Math.random() * 1000000)}`;
-
-      activeVerifications.set(interaction.user.id, {
-        username: robloxUsername,
-        userId,
-        code,
+    if (!isVerificationConfigured()) {
+      return interaction.reply({
+        content: '❌ Roblox verification has not been set up on this bot yet.',
+        flags: MessageFlags.Ephemeral,
       });
+    }
 
-      setTimeout(() => activeVerifications.delete(interaction.user.id), 10*60*1000); // 10 minutes
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
+    const link = await RobloxLink.findOne({ discordId: interaction.user.id }).lean();
+    const buttons = new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setStyle(ButtonStyle.Link)
+        .setLabel(link ? 'Link a different Roblox account' : 'Verify with Roblox')
+        .setURL(`${getBaseUrl()}/verify`)
+    );
+
+    if (!link) {
       const embed = new EmbedBuilder()
-        .setTitle('Verification - Step 2')
+        .setTitle('Roblox Verification')
         .setDescription(
-          `✅ Found Roblox user **[${robloxUsername}](https://www.roblox.com/users/${userId}/profile)**.\n\n🔐 Please place this code in your **profile description**:\n\n\`${code}\`\n\nThen run **/confirm_verification** to complete verification.`
+          'Click the button below to sign in with **Discord** and then **Roblox** to link your accounts.\n\nYour roles will be given automatically once you are done.'
         )
         .setColor('#00b0f4');
 
-      await interaction.reply({ embeds: [embed], ephemeral: true });
-    } catch (err) {
-      console.error('[Verification Error]', err);
-      await interaction.reply({
-        content: '❌ Roblox user not found or API error occurred. Please double-check the username.',
-        ephemeral: true,
-      });
-    }
-  },
-
-
-
-  async confirm(interaction) {
-    const session = activeVerifications.get(interaction.user.id);
-    if (!session) {
-      return interaction.reply({
-        content: '❌ No active verification session found. Please use /verify first.',
-        ephemeral: true,
-      });
+      return interaction.editReply({ embeds: [embed], components: [buttons] });
     }
 
-    try {
-      const profileDescription = await noblox.getBlurb(session.userId);
+    const addedRoles = await applyVerifiedRoles(interaction.member, link);
+    if (addedRoles.length) await logVerification(interaction.member, link);
 
-
-      if (profileDescription.includes(session.code)) {
-        activeVerifications.delete(interaction.user.id);
-
-    
-        const logChannel = interaction.guild.channels.cache.get(process.env.logschannel);
-        logChannel?.send(`🔗 <@${interaction.user.id}> verified as **[${session.username}](https://www.roblox.com/users/${session.userId}/profile)**`);
-
-        const verifiedRoleIDs = [
-          "1023638886720745572", // verified
-          "1023639177406984374", // community member
-          "1024465147764408320" // dash line (---------)
-        ]
-
-        const member = await interaction.guild.members.fetch(interaction.user.id);
-        for (const roleID of verifiedRoleIDs) {
-          const role = interaction.guild.roles.cache.get(roleID);
-
-          if (role) {
-            await member.roles.add(role);
-          }
-        }
-
-        await interaction.reply({
-          content: `✅ Successfully linked **[${session.username}](https://www.roblox.com/users/${session.userId}/profile)** to your Discord.`,
-          ephemeral: true,
-        });
-
-      } else {
-        await interaction.reply({
-          content: '❌ Verification code not found in your Roblox profile. Please make sure it is saved and try again.',
-          ephemeral: true,
-        });
-      }
-    } catch (err) {
-      console.error(err);
-      await interaction.reply({
-        content: '❌ An error occurred while verifying your Roblox profile.',
-        ephemeral: true,
-      });
-    }
+    await interaction.editReply({
+      content: `✅ You are linked to **[${link.robloxUsername}](<${robloxProfileUrl(link.robloxId)}>)**.${
+        addedRoles.length ? ' Your roles have been updated.' : ''
+      }`,
+      components: [buttons],
+    });
   },
 };

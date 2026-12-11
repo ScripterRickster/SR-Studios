@@ -1,29 +1,21 @@
-const { EmbedBuilder } = require('discord.js');
-const { formatTimestamp } = require('../utils/format');
+const { EmbedBuilder, Events } = require('discord.js');
+const { formatTimestamp, truncate } = require('../utils/format');
+const { sendLog } = require('../utils/logs');
 
 module.exports = {
-  name: 'messageUpdate',
+  name: Events.MessageUpdate,
   async execute(oldMessage, newMessage) {
-    if (oldMessage.partial || newMessage.partial || oldMessage.author.bot) return;
+    if (oldMessage.partial || newMessage.partial || !newMessage.inGuild() || oldMessage.author.bot) return;
     if (oldMessage.content === newMessage.content) return;
-
-    const logChannel = newMessage.guild.channels.cache.get(process.env.logschannel);
-    if (!logChannel) return;
 
     const embed = new EmbedBuilder()
       .setTitle('✏️ Message Edited')
-      /*
-      .setAuthor({
-        name: `${newMessage.author.tag} (${newMessage.author.id})`,
-        iconURL: newMessage.author.displayAvatarURL(),
-      })
-      */
       .setDescription(
-        `**User Profile:** <@${message.author.id}>\n**Channel:** <#${newMessage.channelId}>\n**Old:** ${oldMessage.content}\n**New:** ${newMessage.content}`
+        `**User Profile:** <@${newMessage.author.id}>\n**Channel:** <#${newMessage.channelId}>\n**Old:** ${truncate(oldMessage.content, 1900)}\n**New:** ${truncate(newMessage.content, 1900)}`
       )
       .setColor('#ffff00')
       .setFooter({ text: formatTimestamp() });
 
-    logChannel.send({ embeds: [embed] });
+    await sendLog(newMessage.guild, 'messageLogs', { embeds: [embed] });
   },
 };

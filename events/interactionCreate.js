@@ -1,70 +1,44 @@
+const { Events, MessageFlags } = require('discord.js');
 
+async function runCommand(command, interaction, client) {
+  if (!command) return;
+
+  try {
+    await command.execute(interaction, client);
+  } catch (err) {
+    console.error(err);
+    const content = 'There was an error executing this command.';
+    try {
+      if (interaction.deferred && !interaction.replied) await interaction.editReply({ content });
+      else if (interaction.replied) await interaction.followUp({ content, flags: MessageFlags.Ephemeral });
+      else await interaction.reply({ content, flags: MessageFlags.Ephemeral });
+    } catch (replyErr) {
+      console.error('Failed to send the error reply:', replyErr);
+    }
+  }
+}
 
 module.exports = {
-  name: 'interactionCreate',
+  name: Events.InteractionCreate,
   async execute(interaction, client) {
     // Handle slash commands
     if (interaction.isChatInputCommand()) {
-      const command = client.commands.get(interaction.commandName);
-      if (!command) return;
+      return runCommand(client.commands.get(interaction.commandName), interaction, client);
+    }
 
+    // Autocomplete for options like suggestion tags
+    if (interaction.isAutocomplete()) {
       try {
-        await command.execute(interaction, client);
+        await client.commands.get(interaction.commandName)?.autocomplete?.(interaction);
       } catch (err) {
-        console.error(err);
-        await interaction.reply({ content: 'There was an error executing this command.', ephemeral: true });
+        console.error('Autocomplete Error:', err);
       }
+      return;
     }
 
-    // Handle modal submission - specifically for the verify command
-    if (interaction.isModalSubmit() && interaction.customId === 'robloxVerifyModal') {
-      const verifyCommand = client.commands.get('verify');
-      if (verifyCommand?.handleModal) {
-        try {
-          await verifyCommand.handleModal(interaction);
-        } catch (err) {
-          console.error('Modal Error:', err);
-          await interaction.reply({
-            content: '❌ There was an error handling the modal.',
-            ephemeral: true,
-          });
-        }
-      }
-    }
-
-    if (interaction.isButton()) {
-      // Handle button for verify (OLD VERIFY METHOD)
-      if (interaction.customId === 'verifybutton') {
-        const role = interaction.guild.roles.cache.get("1023638886720745572");
-        if (interaction.member.roles.cache.has(role.id)) {
-          return interaction.reply({
-            content: 'You are already verified.',
-            ephemeral: true,
-          });
-        }
-
-        const additionalRoles = [
-          "1024464369716826112",
-          "1024465147764408320",
-          "1023639177406984374",
-        ];
-
-        interaction.member.roles.add(role);
-        additionalRoles.forEach((id) => {
-          const r = interaction.guild.roles.cache.get(id);
-          if (r) interaction.member.roles.add(r);
-        });
-
-        const logChannel = interaction.guild.channels.cache.get(process.env.logschannel);
-        if (logChannel) {
-          logChannel.send(`✅ <@${interaction.member.id}> has successfully verified.`);
-        }
-
-        return interaction.reply({
-          content: `Successfully verified your account: **${interaction.member.displayName}**.`,
-          ephemeral: true,
-        });
-      }
+    // The old verification panel's button now starts the Roblox OAuth verification
+    if (interaction.isButton() && interaction.customId === 'verifybutton') {
+      return runCommand(client.commands.get('verify'), interaction, client);
     }
   },
 };

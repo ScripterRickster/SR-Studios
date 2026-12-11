@@ -1,9 +1,9 @@
-require('dotenv').config();
-const { Client, GatewayIntentBits, REST, Routes } = require('discord.js');
+require('dotenv').config({ quiet: true });
+const { Client, Collection, Events, GatewayIntentBits, REST, Routes } = require('discord.js');
 const fs = require('fs');
+const path = require('path');
 const mongoose = require('mongoose');
-const keepAlive = require('./keep_alive');
-const fetch = require('node-fetch');
+const startWebServer = require('./web/server');
 
 const client = new Client({
   intents: [
@@ -20,9 +20,9 @@ mongoose.connect(process.env.mongodb, {
   .catch(err => console.error('❌ MongoDB error:', err));
 
 // Command loading
-client.commands = new Map();
+client.commands = new Collection();
 const commands = [];
-const commandFiles = fs.readdirSync('./commands').filter(file => file.endsWith('.js'));
+const commandFiles = fs.readdirSync(path.join(__dirname, 'commands')).filter(file => file.endsWith('.js'));
 
 for (const file of commandFiles) {
   const command = require(`./commands/${file}`);
@@ -45,24 +45,32 @@ const rest = new REST({ version: '10' }).setToken(process.env.token);
 })();
 
 // Event loading
-const eventFiles = fs.readdirSync('./events').filter(file => file.endsWith('.js'));
+const eventFiles = fs.readdirSync(path.join(__dirname, 'events')).filter(file => file.endsWith('.js'));
 for (const file of eventFiles) {
   const event = require(`./events/${file}`);
-  const eventName = file.split('.')[0];
   if (event.once) {
-    client.once(eventName, (...args) => event.execute(...args, client));
+    client.once(event.name, (...args) => event.execute(...args, client));
   } else {
-    client.on(eventName, (...args) => event.execute(...args, client));
+    client.on(event.name, (...args) => event.execute(...args, client));
   }
 }
 
-keepAlive();
+// Log errors instead of letting them crash the bot
+client.on(Events.Error, err => console.error('❌ Discord client error:', err));
+process.on('unhandledRejection', err => console.error('❌ Unhandled promise rejection:', err));
+
+startWebServer(client);
 
 // Self-ping to keep the bot alive (mainly for render)
-setInterval(() => {
-  fetch("https://sr-studios-bot-v4.onrender.com")
-    .then(res => console.log(`Self-ping status: ${res.status}`))
-    .catch(err => console.error("Self-ping error:", err));
-}, 1 * 60 * 1000);
+if (process.env.publicurl) {
+  setInterval(() => {
+    fetch(process.env.publicurl)
+      .then(res => console.log(`Self-ping status: ${res.status}`))
+      .catch(err => console.error("Self-ping error:", err));
+  }, 1 * 60 * 1000);
+}
 
-client.login(process.env.token);
+client.login(process.env.token).catch(err => {
+  console.error('❌ Login failed:', err);
+  process.exit(1);
+});

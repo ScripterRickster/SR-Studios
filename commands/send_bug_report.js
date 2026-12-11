@@ -1,5 +1,6 @@
-const { SlashCommandBuilder, EmbedBuilder } = require('discord.js');
+const { SlashCommandBuilder, EmbedBuilder, MessageFlags } = require('discord.js');
 const { formatTimestamp } = require('../utils/format');
+const { getConfiguredChannel } = require('../utils/guildConfig');
 
 module.exports = {
   data: new SlashCommandBuilder()
@@ -16,12 +17,20 @@ module.exports = {
     .addStringOption(option =>
       option.setName('bug')
         .setDescription('Description of the bug.')
-        .setRequired(true)),
+        .setRequired(true)
+        .setMaxLength(3800)),
 
   async execute(interaction) {
     const type = interaction.options.getString('type');
     const bug = interaction.options.getString('bug');
-    const reportChannel = interaction.guild.channels.cache.get(process.env.bugreportschannelid);
+    const reportChannel = await getConfiguredChannel(interaction.guild, 'bugReports');
+
+    if (!reportChannel) {
+      return interaction.reply({
+        content: '❌ Bug reports have not been set up yet. An admin needs to run `/config set_channel`.',
+        flags: MessageFlags.Ephemeral
+      });
+    }
 
     const embed = new EmbedBuilder()
       .setTitle('Bug Report')
@@ -31,7 +40,7 @@ module.exports = {
     await reportChannel.send({ embeds: [embed] });
     await interaction.reply({
       content: '✅ Bug report sent to the developers.',
-      ephemeral: true
+      flags: MessageFlags.Ephemeral
     });
   }
 };

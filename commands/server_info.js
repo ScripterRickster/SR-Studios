@@ -1,4 +1,4 @@
-const { SlashCommandBuilder, EmbedBuilder } = require('discord.js');
+const { SlashCommandBuilder, EmbedBuilder, ChannelType, MessageFlags } = require('discord.js');
 
 module.exports = {
   data: new SlashCommandBuilder()
@@ -10,24 +10,24 @@ module.exports = {
     const owner = await guild.fetchOwner();
 
     const totalChannels = guild.channels.cache.size;
-    const textChannels = guild.channels.cache.filter(c => c.type === 0).size;
-    const voiceChannels = guild.channels.cache.filter(c => c.type === 2).size;
+    const textChannels = guild.channels.cache.filter(c => c.type === ChannelType.GuildText).size;
+    const voiceChannels = guild.channels.cache.filter(c => c.type === ChannelType.GuildVoice).size;
 
     const embed = new EmbedBuilder()
       .setTitle(`📊 Server Info: ${guild.name}`)
-      .setThumbnail(guild.iconURL({ dynamic: true }))
+      .setThumbnail(guild.iconURL())
       .setColor('#00b0f4')
       .addFields(
         { name: '🆔 Server ID', value: guild.id, inline: true },
-        { name: '👑 Owner', value: `${owner.user.tag}`, inline: true },
+        { name: '👑 Owner', value: owner.user.username, inline: true },
         { name: '📅 Created On', value: `<t:${Math.floor(guild.createdTimestamp / 1000)}:F>`, inline: true },
         { name: '👥 Members', value: `${guild.memberCount}`, inline: true },
         { name: '💬 Channels', value: `${totalChannels} total\n📝 ${textChannels} text\n🔊 ${voiceChannels} voice`, inline: true },
         { name: '🎭 Roles', value: `${guild.roles.cache.size}`, inline: true },
         { name: '🚀 Boosts', value: `Level ${guild.premiumTier} with ${guild.premiumSubscriptionCount} boosts`, inline: true }
       )
-      .setFooter({ text: `Requested by ${interaction.user.tag}`, iconURL: interaction.user.displayAvatarURL() });
+      .setFooter({ text: `Requested by ${interaction.user.username}`, iconURL: interaction.user.displayAvatarURL() });
 
-    await interaction.reply({ embeds: [embed], ephemeral: true });
+    await interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
   },
 };

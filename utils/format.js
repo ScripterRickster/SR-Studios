@@ -1,7 +1,8 @@
-const momenttz = require('moment-timezone');
-const mongoose = require('mongoose');
-
 module.exports = {
-  formatTimestamp: () =>
-    momenttz.tz(new Date(), 'GMT').format('YYYY/MM/DD | HH:mm') + ' GMT',
+  // "YYYY/MM/DD | HH:mm GMT" (same format the old moment-timezone version produced)
+  formatTimestamp: (date = new Date()) => {
+    const iso = date.toISOString();
+    return `${iso.slice(0, 10).replaceAll('-', '/')} | ${iso.slice(11, 16)} GMT`;
+  },
+  truncate: (text, max) => (text.length > max ? `${text.slice(0, max - 1)}…` : text),
 };

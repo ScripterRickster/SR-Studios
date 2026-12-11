@@ -1,38 +1,35 @@
-const { SlashCommandBuilder, PermissionsBitField } = require('discord.js');
+const { SlashCommandBuilder, MessageFlags, PermissionFlagsBits } = require('discord.js');
+const { sendLog } = require('../utils/logs');
 
 module.exports = {
   data: new SlashCommandBuilder()
     .setName('purge')
     .setDescription('Deletes a number of recent messages.')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
     .addIntegerOption(option =>
       option.setName('messages')
         .setDescription('Number of messages to delete (max 100)')
-        .setRequired(true)),
+        .setRequired(true)
+        .setMinValue(1)
+        .setMaxValue(100)),
 
   async execute(interaction) {
     const amount = interaction.options.getInteger('messages');
-    const logChannel = interaction.guild.channels.cache.get(process.env.logschannel);
-
-    if (amount > 100) {
-      return interaction.reply({
-        content: '❌ You can only delete up to 100 messages at once.',
-        ephemeral: true
-      });
-    }
 
     try {
-      await interaction.channel.bulkDelete(amount, true);
+      // `true` skips messages older than 14 days, which Discord can't bulk delete
+      const deleted = await interaction.channel.bulkDelete(amount, true);
       await interaction.reply({
-        content: `✅ Deleted ${amount} messages.`,
-        ephemeral: true
+        content: `✅ Deleted ${deleted.size} messages.${deleted.size < amount ? ' Messages older than 14 days were skipped.' : ''}`,
+        flags: MessageFlags.Ephemeral
       });
 
-      logChannel.send(`🧹 <@${interaction.member.id}> purged ${amount} messages in <#${interaction.channel.id}>`);
+      await sendLog(interaction.guild, 'moderationLogs', `🧹 <@${interaction.member.id}> purged ${deleted.size} messages in <#${interaction.channel.id}>`);
     } catch (err) {
       console.error(err);
-      interaction.reply({
-        content: '❌ Could not delete messages. They may be older than 14 days.',
-        ephemeral: true
+      await interaction.reply({
+        content: '❌ Could not delete messages. Make sure I have the Manage Messages permission here.',
+        flags: MessageFlags.Ephemeral
       });
     }
   }

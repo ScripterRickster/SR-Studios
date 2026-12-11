@@ -1,14 +1,17 @@
-const { SlashCommandBuilder, EmbedBuilder } = require('discord.js');
+const { SlashCommandBuilder, EmbedBuilder, ChannelType, MessageFlags, PermissionFlagsBits } = require('discord.js');
 const { formatTimestamp } = require('../utils/format');
+const { sendLog } = require('../utils/logs');
 
 module.exports = {
   data: new SlashCommandBuilder()
     .setName('send_embed')
     .setDescription('Sends an embedded message to a selected channel.')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageMessages)
     .addStringOption(option =>
       option.setName('message')
         .setDescription('Message content')
-        .setRequired(true))
+        .setRequired(true)
+        .setMaxLength(3800))
     .addStringOption(option =>
       option.setName('mention_type')
         .setDescription('Choose the mention type')
@@ -21,11 +24,13 @@ module.exports = {
     .addChannelOption(option =>
       option.setName('channel')
         .setDescription('Target channel')
-        .setRequired(true))
+        .setRequired(true)
+        .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement))
     .addStringOption(option =>
       option.setName('title')
         .setDescription('Embed title')
-        .setRequired(true))
+        .setRequired(true)
+        .setMaxLength(256))
     .addStringOption(option =>
       option.setName('colour')
           .setDescription('Embed colour')
@@ -48,7 +53,18 @@ module.exports = {
     const title = interaction.options.getString('title');
     const embedColour = interaction.options.getString('colour');
     const targetChannel = interaction.options.getChannel('channel');
-    const logChannel = interaction.guild.channels.cache.get(process.env.logschannel);
+
+    // The bot posts with its own permissions, so make sure the user could do this themselves.
+    const memberPermissions = targetChannel.permissionsFor(interaction.member);
+    if (!memberPermissions.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages])) {
+      return interaction.reply({ content: "❌ You can't send messages in that channel.", flags: MessageFlags.Ephemeral });
+    }
+    if (mentionType !== 'none' && !memberPermissions.has(PermissionFlagsBits.MentionEveryone)) {
+      return interaction.reply({
+        content: "❌ You don't have permission to mention @everyone or @here in that channel.",
+        flags: MessageFlags.Ephemeral
+      });
+    }
 
     const embed = new EmbedBuilder()
       .setTitle(title)
@@ -63,9 +79,9 @@ module.exports = {
 
     await interaction.reply({
       content: `✅ Embed sent in <#${targetChannel.id}>`,
-      ephemeral: true
+      flags: MessageFlags.Ephemeral
     });
 
-    logChannel.send(`📢 <@${interaction.member.id}> sent an embed to <#${targetChannel.id}>: **${title}**`);
+    await sendLog(interaction.guild, 'moderationLogs', `📢 <@${interaction.member.id}> sent an embed to <#${targetChannel.id}>: **${title}**`);
   }
 };
