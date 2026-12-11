@@ -144,6 +144,10 @@ code {
   color: var(--text);
 }
 
+.site-nav a[aria-current='page'] {
+  color: var(--text);
+}
+
 /* ---------- buttons ---------- */
 
 .button {
@@ -448,6 +452,137 @@ code {
   text-align: center;
 }
 
+/* ---------- products ---------- */
+
+.products {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 1rem;
+}
+
+.product {
+  display: flex;
+  flex-direction: column;
+  border-left: 4px solid var(--accent);
+}
+
+.product:hover {
+  border-left-color: var(--accent);
+}
+
+.product-featured {
+  grid-column: 1 / -1;
+}
+
+.product-discontinued {
+  opacity: 0.85;
+}
+
+.product-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.product-header h3 {
+  margin: 0;
+}
+
+.product-icon {
+  display: grid;
+  place-items: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  font-size: 1.4rem;
+}
+
+.card .product-tagline {
+  margin: 1rem 0 0;
+  color: var(--text);
+  font-style: italic;
+  font-weight: 600;
+}
+
+.card .product-note {
+  margin: 0.5rem 0 0;
+  font-size: 0.95rem;
+}
+
+.product-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: auto;
+  padding-top: 1.25rem;
+}
+
+.product-links a {
+  padding: 0.35rem 0.85rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text);
+  font-size: 0.85rem;
+  text-decoration: none;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.product-links a:hover {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--text);
+}
+
+.badge {
+  padding: 0.15rem 0.6rem;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.badge-latest {
+  background: rgba(43, 123, 255, 0.18);
+  color: #7fb0ff;
+}
+
+.badge-soon {
+  background: rgba(47, 191, 113, 0.18);
+  color: #6fe0a3;
+}
+
+.badge-discontinued {
+  background: rgba(229, 72, 77, 0.16);
+  color: #ff8a8e;
+}
+
+/* ---------- community ---------- */
+
+.community-card {
+  display: flex;
+  flex-direction: column;
+}
+
+.community-card p {
+  margin-bottom: 1.25rem;
+}
+
+.community-card .card-stat {
+  margin-top: -0.5rem;
+  color: var(--peach);
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.community-card .button {
+  align-self: flex-start;
+  margin-top: auto;
+}
+
 /* ---------- legal pages ---------- */
 
 .legal {
@@ -566,6 +701,12 @@ code {
   color: var(--text);
 }
 
+@media (max-width: 760px) {
+  .products {
+    grid-template-columns: 1fr;
+  }
+}
+
 @media (max-width: 640px) {
   .site-nav a:not(.button) {
     display: none;
@@ -574,6 +715,10 @@ code {
   .site-footer {
     justify-content: center;
     text-align: center;
+  }
+
+  .site-footer nav {
+    justify-content: center;
   }
 }
 

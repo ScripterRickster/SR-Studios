@@ -9,10 +9,19 @@ function element(tag, className, text) {
 
 async function loadStatus() {
   const status = document.getElementById('bot-status');
-  const text = status.querySelector('.status-text');
+  const discordMembers = document.getElementById('discord-members');
+  if (!status && !discordMembers) return;
+  const text = status?.querySelector('.status-text');
 
   try {
     const data = await (await fetch('/api/status')).json();
+
+    if (discordMembers && data.online) {
+      discordMembers.textContent = `${numberFormat.format(data.members)} members`;
+      discordMembers.hidden = false;
+    }
+    if (!status) return;
+
     status.classList.add(data.online ? 'online' : 'offline');
     text.textContent = data.online
       ? [
@@ -31,12 +40,13 @@ async function loadStatus() {
       verifyButton.textContent = 'Verification unavailable';
     }
   } catch {
-    text.textContent = 'Status unavailable';
+    if (text) text.textContent = 'Status unavailable';
   }
 }
 
 async function loadCommands() {
   const container = document.getElementById('command-groups');
+  if (!container) return;
 
   try {
     const commands = await (await fetch('/api/commands')).json();

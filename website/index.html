@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>SR Studios Bot</title>
-  <meta name="description" content="The official SR Studios Discord bot: Roblox verification, moderation, support tickets, suggestions and more.">
+  <title>SR Studios</title>
+  <meta name="description" content="SR Studios creates, innovates and excels at providing fine-tuned, free products for the Roblox community.">
   <link rel="icon" type="image/png" href="/images/Main_Logo.png">
   <link rel="stylesheet" href="/styles.css">
 </head>
@@ -15,9 +15,10 @@
       <span>SR Studios</span>
     </a>
     <nav class="site-nav" aria-label="Main">
-      <a href="/#features">Features</a>
-      <a href="/#verification">Verification</a>
-      <a href="/#commands">Commands</a>
+      <a href="/#about">About</a>
+      <a href="/#products">Products</a>
+      <a href="/#community">Community</a>
+      <a href="/bot">Bot</a>
       <a class="button button-small" href="https://discord.gg/neTcS23xh7">Join Discord</a>
     </nav>
   </header>
@@ -25,86 +26,137 @@
   <main>
     <section class="hero">
       <img class="hero-logo" src="/images/Main_Logo.png" alt="SR Studios logo" width="180" height="180">
-      <h1><span class="text-peach">S</span><span class="text-blue">R</span> Studios Bot</h1>
+      <h1><span class="text-peach">S</span><span class="text-blue">R</span> Studios</h1>
       <p class="motto">Creating &amp; Innovating For The Generations To Come!</p>
       <p class="motto-latin">Creando Et Innovando Pro Saeculis Futuris</p>
-      <p class="lead">The official bot of the SR Studios community. Link your Roblox account, get support, share your ideas and help keep the server safe.</p>
+      <p class="lead">A studio that creates, innovates and excels at providing fine-tuned products for the Roblox community.</p>
       <div class="actions">
-        <a class="button" id="verify-button" href="/verify">Verify with Roblox</a>
+        <a class="button" href="/#products">Explore Our Products</a>
         <a class="button button-outline" href="https://discord.gg/neTcS23xh7">Join the Discord</a>
       </div>
-      <p class="status" id="bot-status" role="status">
-        <span class="status-dot"></span>
-        <span class="status-text">Checking bot status…</span>
-      </p>
     </section>
 
-    <section class="section" id="features">
-      <h2>Features</h2>
-      <p class="section-intro">Everything the SR Studios community needs, built right into Discord.</p>
+    <section class="section" id="about">
+      <h2>About Us</h2>
+      <p class="section-intro">SR Studios builds free, open and dependable systems that Roblox developers can drop straight into their games.</p>
       <div class="grid">
         <article class="card">
-          <span class="card-icon" aria-hidden="true">🔗</span>
-          <h3>Roblox Verification</h3>
-          <p>Link your Discord and Roblox accounts through the official Discord and Roblox sign-in pages. No codes or profile edits.</p>
-        </article>
-        <article class="card">
-          <span class="card-icon" aria-hidden="true">🛡️</span>
-          <h3>Moderation</h3>
-          <p>Warns, mutes, kicks and bans, each saved to a modlog so staff always have the full history.</p>
-        </article>
-        <article class="card">
-          <span class="card-icon" aria-hidden="true">🎟️</span>
-          <h3>Support Tickets</h3>
-          <p>Open a private channel with the support team using <code>/create_ticket</code>.</p>
+          <span class="card-icon" aria-hidden="true">🛠️</span>
+          <h3>Create</h3>
+          <p>From admin systems to mobile data terminals and code redemption, we build the tools developers keep needing.</p>
         </article>
         <article class="card">
           <span class="card-icon" aria-hidden="true">💡</span>
-          <h3>Suggestions</h3>
-          <p>Share your ideas with <code>/suggest</code>, pick a topic and let the community vote.</p>
+          <h3>Innovate</h3>
+          <p>Every release builds on the last. The SRX Admin System is the modern, modular successor to the original SR Admin.</p>
         </article>
         <article class="card">
-          <span class="card-icon" aria-hidden="true">🐞</span>
-          <h3>Bug Reports</h3>
-          <p>Found something broken? Send it straight to the developers with <code>/send_bug_report</code>.</p>
-        </article>
-        <article class="card">
-          <span class="card-icon" aria-hidden="true">📜</span>
-          <h3>Logging</h3>
-          <p>Message edits and deletes, moderation, tickets and verifications are logged for staff.</p>
+          <span class="card-icon" aria-hidden="true">⭐</span>
+          <h3>Excel</h3>
+          <p>Our products are free and documented on the Roblox DevForum, with support from the team in our Discord server.</p>
         </article>
       </div>
     </section>
 
-    <section class="section" id="verification">
-      <h2>How Verification Works</h2>
-      <p class="section-intro">It takes less than a minute, and you only need to do it once.</p>
-      <ol class="steps">
-        <li class="card">
-          <h3>Start</h3>
-          <p>Click <strong>Verify with Roblox</strong> above, or run <code>/verify</code> in the server.</p>
-        </li>
-        <li class="card">
-          <h3>Sign in with Discord</h3>
-          <p>This tells us which Discord account to link.</p>
-        </li>
-        <li class="card">
-          <h3>Sign in with Roblox</h3>
-          <p>Approve the <strong>SR Studios Verification</strong> app on Roblox.</p>
-        </li>
-        <li class="card">
-          <h3>Get your roles</h3>
-          <p>Your verified roles are added in the server automatically.</p>
-        </li>
-      </ol>
-      <p class="note">We only receive your Discord and Roblox account IDs and your Roblox username and display name, never your passwords. See our <a href="/privacy">Privacy Policy</a>.</p>
+    <section class="section" id="products">
+      <h2>Our Products</h2>
+      <p class="section-intro">Free releases for Roblox developers. Full details for each one are on its DevForum post.</p>
+      <div class="products">
+        <article class="card product product-featured" style="--accent: #2b7bff">
+          <div class="product-header">
+            <span class="product-icon" aria-hidden="true">🛡️</span>
+            <h3>SRX Admin System</h3>
+            <span class="badge badge-latest">Latest</span>
+          </div>
+          <p class="product-tagline">A free, un-obfuscated, modular, modern and clean admin system with a ton of features.</p>
+          <div class="product-links">
+            <a href="https://devforum.roblox.com/t/srx-admin-system-a-free-modular-unobfuscated-advanced-admin-system/3912026">DevForum Post</a>
+            <a href="https://github.com/ScripterRickster/SRX_Admin_System">GitHub Repository</a>
+            <a href="https://github.com/ScripterRickster/SRX_Admin_System/releases">Releases</a>
+            <a href="https://www.roblox.com/games/92025455885161/SRX-Admin-System">Testing Place</a>
+          </div>
+        </article>
+
+        <article class="card product" style="--accent: #ff8a1f">
+          <div class="product-header">
+            <span class="product-icon" aria-hidden="true">🚓</span>
+            <h3>SR MDT System</h3>
+          </div>
+          <p class="product-tagline">A simple and free Mobile Data Terminal system.</p>
+          <div class="product-links">
+            <a href="https://devforum.roblox.com/t/sr-mdt-system-a-simple-mdt-mobile-data-terminal-system/2031401">DevForum Post</a>
+            <a href="https://create.roblox.com/store/asset/11361023836">Model</a>
+          </div>
+        </article>
+
+        <article class="card product" style="--accent: #f5d90a">
+          <div class="product-header">
+            <span class="product-icon" aria-hidden="true">🎟️</span>
+            <h3>SR Code Redemption System</h3>
+          </div>
+          <p class="product-tagline">A simplistic, efficient and free code redemption system.</p>
+          <div class="product-links">
+            <a href="https://devforum.roblox.com/t/sr-code-redemption-system-v2-a-simple-efficient-code-redemption-system/2025874">DevForum Post</a>
+            <a href="https://create.roblox.com/store/asset/11308131453">Model</a>
+          </div>
+        </article>
+
+        <article class="card product" style="--accent: #2fbf71">
+          <div class="product-header">
+            <span class="product-icon" aria-hidden="true">🛣️</span>
+            <h3>SR Road Builder</h3>
+            <span class="badge badge-soon">Coming Soon</span>
+          </div>
+          <p class="product-tagline">Our next product is in development.</p>
+          <p class="product-note">Join the Discord to follow its progress and be the first to hear when it releases.</p>
+          <div class="product-links">
+            <a href="https://discord.gg/neTcS23xh7">Discord Server</a>
+          </div>
+        </article>
+
+        <article class="card product product-discontinued" style="--accent: #6b7280">
+          <div class="product-header">
+            <span class="product-icon" aria-hidden="true">🗄️</span>
+            <h3>SR Admin System</h3>
+            <span class="badge badge-discontinued">Discontinued</span>
+          </div>
+          <p class="product-tagline">A simplistic, free, un-obfuscated and feature packed admin system.</p>
+          <p class="product-note">⚠️ No longer receives updates. The SRX Admin System is its replacement.</p>
+          <div class="product-links">
+            <a href="https://devforum.roblox.com/t/sr-admin-a-efficient-powerful-safe-administrative-system-discontinued/1908144">DevForum Post</a>
+            <a href="https://github.com/ScripterRickster/SR-Admin-Panel">GitHub Repository</a>
+            <a href="https://create.roblox.com/store/asset/10477896976">Model (Stable)</a>
+            <a href="https://create.roblox.com/store/asset/11898421409">Model (Canary)</a>
+            <a href="https://create.roblox.com/store/asset/10491391432">Plugin</a>
+            <a href="https://www.roblox.com/games/10296439501/SR-Admin-System">Testing Place</a>
+          </div>
+        </article>
+      </div>
     </section>
 
-    <section class="section" id="commands">
-      <h2>Commands</h2>
-      <p class="section-intro">Type <code>/</code> in the server to use them.</p>
-      <div class="command-groups" id="command-groups">
-        <p class="muted">Loading commands…</p>
+    <section class="section" id="community">
+      <h2>Join the Community</h2>
+      <p class="section-intro">Get support, share ideas and be the first to hear about new releases.</p>
+      <div class="grid">
+        <article class="card community-card">
+          <span class="card-icon" aria-hidden="true">💬</span>
+          <h3>Discord Server</h3>
+          <p>Chat with the team, get help with our products and suggest what we should build next.</p>
+          <p class="card-stat" id="discord-members" hidden></p>
+          <a class="button button-small" href="https://discord.gg/neTcS23xh7">Join the Discord</a>
+        </article>
+        <article class="card community-card">
+          <span class="card-icon" aria-hidden="true">🎮</span>
+          <h3>Roblox Group</h3>
+          <p>Join S.R. Studios on Roblox to support the studio and keep up with our releases.</p>
+          <a class="button button-small" href="https://www.roblox.com/communities/35835030/S-R-Studios">Join the Group</a>
+        </article>
+        <article class="card community-card">
+          <span class="card-icon" aria-hidden="true">🤖</span>
+          <h3>SR Studios Bot</h3>
+          <p>Our Discord bot handles Roblox verification, support tickets, suggestions and moderation.</p>
+          <a class="button button-small" href="/bot">Meet the Bot</a>
+        </article>
       </div>
     </section>
   </main>
@@ -115,6 +167,7 @@
       <a href="/privacy">Privacy Policy</a>
       <a href="/terms">Terms of Service</a>
       <a href="https://discord.gg/neTcS23xh7">Discord</a>
+      <a href="https://www.roblox.com/communities/35835030/S-R-Studios">Roblox Group</a>
     </nav>
   </footer>
 
