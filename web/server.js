@@ -1,23 +1,54 @@
 const express = require("express");
 const path = require("path");
+const { ApplicationCommandOptionType } = require("discord.js");
 const createVerificationRouter = require("./verification");
 const { isVerificationConfigured } = require("../utils/verification");
 
 const WEBSITE_DIR = path.join(__dirname, "..", "website");
 
+// e.g. ["set_channel", "verified_roles add"] for the website's command list
+function subcommandNames(options = []) {
+  return options.flatMap((option) => {
+    if (option.type === ApplicationCommandOptionType.Subcommand) return [option.name];
+    if (option.type === ApplicationCommandOptionType.SubcommandGroup) {
+      return option.options.map((sub) => `${option.name} ${sub.name}`);
+    }
+    return [];
+  });
+}
+
 function startWebServer(client) {
   const server = express();
   server.disable("x-powered-by");
 
-  // web stuff
-  server.use(express.static(WEBSITE_DIR));
-
-  server.get('/', (req, res) => {
-    res.sendFile(path.join(WEBSITE_DIR, 'webpage.html'));
-  });
+  // web stuff (index.html, /privacy, /terms, ...)
+  server.use(express.static(WEBSITE_DIR, { extensions: ["html"] }));
 
   server.all("/", (req, res) => {
     res.send("Web Server Is Running");
+  });
+
+  // Live data for the website
+  server.get("/api/status", (req, res) => {
+    res.json({
+      online: client.isReady(),
+      ping: client.isReady() ? Math.round(client.ws.ping) : null,
+      members: client.guilds.cache.reduce((total, guild) => total + guild.memberCount, 0),
+      verification: isVerificationConfigured(),
+    });
+  });
+
+  server.get("/api/commands", (req, res) => {
+    const commands = client.commands.map(({ data }) => {
+      const json = data.toJSON();
+      return {
+        name: json.name,
+        description: json.description,
+        staffOnly: json.default_member_permissions != null,
+        subcommands: subcommandNames(json.options),
+      };
+    });
+    res.json(commands.sort((a, b) => a.name.localeCompare(b.name)));
   });
 
   // Discord <-> Roblox OAuth verification

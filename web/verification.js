@@ -22,24 +22,53 @@ const escapeHtml = (text) =>
   );
 
 function sendPage(res, status, title, message) {
+  const success = status < 400;
+  const action = success
+    ? '<a class="button" href="https://discord.com/app">Open Discord</a>'
+    : '<a class="button" href="/verify">Try again</a>';
+
   res.status(status).type('html').send(`<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>${escapeHtml(title)} | SR Studios</title>
-  <link rel="stylesheet" href="/webpage.css">
+  <title>${escapeHtml(title)} | SR Studios Bot</title>
+  <link rel="icon" type="image/png" href="/images/Main_Logo.png">
+  <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-  <img id="sr_logo" src="/images/Main_Logo.png" alt="SR Studios Logo" width="256" height="256">
-  <h1 id="sr_motto">${escapeHtml(title)}</h1>
-  <p id="status_message">${escapeHtml(message)}</p>
+  <header class="site-header">
+    <a class="brand" href="/">
+      <img src="/images/Main_Logo.png" alt="" width="36" height="36">
+      <span>SR Studios</span>
+    </a>
+  </header>
+
+  <main class="result">
+    <div class="card result-card">
+      <span class="result-icon ${success ? 'success' : 'error'}" aria-hidden="true">${success ? '✓' : '✕'}</span>
+      <h1>${escapeHtml(title)}</h1>
+      <p>${escapeHtml(message)}</p>
+      <div class="actions">
+        ${action}
+        <a class="button button-outline" href="/">Home</a>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <p>© SR Studios. Not affiliated with Roblox Corporation or Discord Inc.</p>
+    <nav aria-label="Legal">
+      <a href="/privacy">Privacy Policy</a>
+      <a href="/terms">Terms of Service</a>
+    </nav>
+  </footer>
 </body>
 </html>`);
 }
 
 const sendExpiredPage = (res) =>
-  sendPage(res, 400, 'Verification Expired', 'This verification session is invalid or has expired. Run /verify in Discord to start again.');
+  sendPage(res, 400, 'Verification Expired', 'This verification session is invalid or has expired. Please start again.');
 
 function getFlow(req) {
   const sessionId = req.headers.cookie
@@ -126,7 +155,7 @@ module.exports = function createVerificationRouter(client) {
     if (!session) return sendExpiredPage(res);
     if (typeof req.query.code !== 'string') {
       endFlow(res, session.sessionId);
-      return sendPage(res, 400, 'Verification Cancelled', 'Discord sign-in was cancelled. Run /verify in Discord to try again.');
+      return sendPage(res, 400, 'Verification Cancelled', 'Discord sign-in was cancelled. You can try again whenever you are ready.');
     }
 
     try {
@@ -157,7 +186,7 @@ module.exports = function createVerificationRouter(client) {
     } catch (err) {
       console.error('❌ Discord OAuth error:', err);
       endFlow(res, session.sessionId);
-      sendPage(res, 502, 'Verification Failed', 'Something went wrong while signing in with Discord. Run /verify in Discord to try again.');
+      sendPage(res, 502, 'Verification Failed', 'Something went wrong while signing in with Discord. Please try again.');
     }
   });
 
@@ -167,7 +196,7 @@ module.exports = function createVerificationRouter(client) {
     if (!session?.flow.discordId) return sendExpiredPage(res);
     endFlow(res, session.sessionId);
     if (typeof req.query.code !== 'string') {
-      return sendPage(res, 400, 'Verification Cancelled', 'Roblox sign-in was cancelled. Run /verify in Discord to try again.');
+      return sendPage(res, 400, 'Verification Cancelled', 'Roblox sign-in was cancelled. You can try again whenever you are ready.');
     }
 
     try {
@@ -201,7 +230,7 @@ module.exports = function createVerificationRouter(client) {
       );
     } catch (err) {
       console.error('❌ Roblox OAuth error:', err);
-      sendPage(res, 502, 'Verification Failed', 'Something went wrong while signing in with Roblox. Run /verify in Discord to try again.');
+      sendPage(res, 502, 'Verification Failed', 'Something went wrong while signing in with Roblox. Please try again.');
     }
   });
 

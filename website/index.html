@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SR Studios Bot</title>
+  <meta name="description" content="The official SR Studios Discord bot: Roblox verification, moderation, support tickets, suggestions and more.">
+  <link rel="icon" type="image/png" href="/images/Main_Logo.png">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <a class="brand" href="/">
+      <img src="/images/Main_Logo.png" alt="" width="36" height="36">
+      <span>SR Studios</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+      <a href="/#features">Features</a>
+      <a href="/#verification">Verification</a>
+      <a href="/#commands">Commands</a>
+      <a class="button button-small" href="https://discord.gg/neTcS23xh7">Join Discord</a>
+    </nav>
+  </header>
+
+  <main>
+    <section class="hero">
+      <img class="hero-logo" src="/images/Main_Logo.png" alt="SR Studios logo" width="180" height="180">
+      <h1><span class="text-peach">S</span><span class="text-blue">R</span> Studios Bot</h1>
+      <p class="motto">Creating &amp; Innovating For The Generations To Come!</p>
+      <p class="motto-latin">Creando Et Innovando Pro Saeculis Futuris</p>
+      <p class="lead">The official bot of the SR Studios community. Link your Roblox account, get support, share your ideas and help keep the server safe.</p>
+      <div class="actions">
+        <a class="button" id="verify-button" href="/verify">Verify with Roblox</a>
+        <a class="button button-outline" href="https://discord.gg/neTcS23xh7">Join the Discord</a>
+      </div>
+      <p class="status" id="bot-status" role="status">
+        <span class="status-dot"></span>
+        <span class="status-text">Checking bot status…</span>
+      </p>
+    </section>
+
+    <section class="section" id="features">
+      <h2>Features</h2>
+      <p class="section-intro">Everything the SR Studios community needs, built right into Discord.</p>
+      <div class="grid">
+        <article class="card">
+          <span class="card-icon" aria-hidden="true">🔗</span>
+          <h3>Roblox Verification</h3>
+          <p>Link your Discord and Roblox accounts through the official Discord and Roblox sign-in pages. No codes or profile edits.</p>
+        </article>
+        <article class="card">
+          <span class="card-icon" aria-hidden="true">🛡️</span>
+          <h3>Moderation</h3>
+          <p>Warns, mutes, kicks and bans, each saved to a modlog so staff always have the full history.</p>
+        </article>
+        <article class="card">
+          <span class="card-icon" aria-hidden="true">🎟️</span>
+          <h3>Support Tickets</h3>
+          <p>Open a private channel with the support team using <code>/create_ticket</code>.</p>
+        </article>
+        <article class="card">
+          <span class="card-icon" aria-hidden="true">💡</span>
+          <h3>Suggestions</h3>
+          <p>Share your ideas with <code>/suggest</code>, pick a topic and let the community vote.</p>
+        </article>
+        <article class="card">
+          <span class="card-icon" aria-hidden="true">🐞</span>
+          <h3>Bug Reports</h3>
+          <p>Found something broken? Send it straight to the developers with <code>/send_bug_report</code>.</p>
+        </article>
+        <article class="card">
+          <span class="card-icon" aria-hidden="true">📜</span>
+          <h3>Logging</h3>
+          <p>Message edits and deletes, moderation, tickets and verifications are logged for staff.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="section" id="verification">
+      <h2>How Verification Works</h2>
+      <p class="section-intro">It takes less than a minute, and you only need to do it once.</p>
+      <ol class="steps">
+        <li class="card">
+          <h3>Start</h3>
+          <p>Click <strong>Verify with Roblox</strong> above, or run <code>/verify</code> in the server.</p>
+        </li>
+        <li class="card">
+          <h3>Sign in with Discord</h3>
+          <p>This tells us which Discord account to link.</p>
+        </li>
+        <li class="card">
+          <h3>Sign in with Roblox</h3>
+          <p>Approve the <strong>SR Studios Verification</strong> app on Roblox.</p>
+        </li>
+        <li class="card">
+          <h3>Get your roles</h3>
+          <p>Your verified roles are added in the server automatically.</p>
+        </li>
+      </ol>
+      <p class="note">We only receive your Discord and Roblox account IDs and your Roblox username and display name, never your passwords. See our <a href="/privacy">Privacy Policy</a>.</p>
+    </section>
+
+    <section class="section" id="commands">
+      <h2>Commands</h2>
+      <p class="section-intro">Type <code>/</code> in the server to use them.</p>
+      <div class="command-groups" id="command-groups">
+        <p class="muted">Loading commands…</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <p>© SR Studios. Not affiliated with Roblox Corporation or Discord Inc.</p>
+    <nav aria-label="Legal">
+      <a href="/privacy">Privacy Policy</a>
+      <a href="/terms">Terms of Service</a>
+      <a href="https://discord.gg/neTcS23xh7">Discord</a>
+    </nav>
+  </footer>
+
+  <script src="/script.js"></script>
+</body>
+</html>
