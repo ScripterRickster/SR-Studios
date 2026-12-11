@@ -463,12 +463,63 @@ code {
   grid-template-columns: repeat(3, 1fr);
 }
 
-.product-group-title {
-  margin: 2.5rem 0 1rem;
-  color: var(--muted);
+.product-group {
+  margin-top: 1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.product-group > summary {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 1rem 1.25rem;
+  cursor: pointer;
+  list-style: none;
+  font-family: var(--display);
   font-size: 1.1rem;
+  font-weight: 700;
   letter-spacing: 2px;
   text-transform: uppercase;
+}
+
+.product-group > summary::-webkit-details-marker {
+  display: none;
+}
+
+/* chevron that flips when the group is open */
+.product-group > summary::after {
+  content: '';
+  width: 0.55rem;
+  height: 0.55rem;
+  margin-left: auto;
+  border-right: 2px solid var(--muted);
+  border-bottom: 2px solid var(--muted);
+  transform: rotate(45deg);
+  transition: transform 0.2s ease;
+}
+
+.product-group[open] > summary::after {
+  transform: rotate(-135deg);
+}
+
+.product-count {
+  padding: 0.05rem 0.55rem;
+  border-radius: 999px;
+  background: var(--surface-hover);
+  color: var(--muted);
+  font-family: var(--body);
+  font-size: 0.8rem;
+  letter-spacing: 0;
+}
+
+.product-count:empty {
+  display: none;
+}
+
+.product-group > .products {
+  padding: 0 1.25rem 1.25rem;
 }
 
 .product {

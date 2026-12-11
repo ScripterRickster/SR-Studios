@@ -67,5 +67,12 @@ async function loadCommands() {
   }
 }
 
+function showProductCounts() {
+  for (const group of document.querySelectorAll('.product-group')) {
+    group.querySelector('.product-count').textContent = group.querySelectorAll('.product').length;
+  }
+}
+
 loadStatus();
 loadCommands();
+showProductCounts();
