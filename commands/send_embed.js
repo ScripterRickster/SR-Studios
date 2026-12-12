@@ -12,15 +12,6 @@ module.exports = {
         .setDescription('Message content')
         .setRequired(true)
         .setMaxLength(3800))
-    .addStringOption(option =>
-      option.setName('mention_type')
-        .setDescription('Choose the mention type')
-        .setRequired(true)
-        .addChoices(
-          { name: 'Everyone', value: 'Everyone' },
-          { name: 'Here', value: 'Here' },
-          { name: 'None', value: 'None'}
-        ))
     .addChannelOption(option =>
       option.setName('channel')
         .setDescription('Target channel')
@@ -45,23 +36,32 @@ module.exports = {
             {name: 'Pink', value: '#FFC0CB'},
             {name: 'Black', value: '#000000'},
             {name: 'White', value: '#FFFFFF'},
-          )),
+          ))
+    .addRoleOption(option =>
+      option.setName('ping_role')
+        .setDescription('Role to ping (pick @everyone to ping everyone)'))
+    .addBooleanOption(option =>
+      option.setName('ping_here')
+        .setDescription('Ping @here')),
 
   async execute(interaction) {
     const msg = interaction.options.getString('message');
-    const mentionType = interaction.options.getString('mention_type').toLowerCase();
     const title = interaction.options.getString('title');
     const embedColour = interaction.options.getString('colour');
     const targetChannel = interaction.options.getChannel('channel');
+    const pingRole = interaction.options.getRole('ping_role');
+    const pingHere = interaction.options.getBoolean('ping_here') ?? false;
+    const pingEveryone = pingRole?.id === interaction.guild.id; // the @everyone role shares the server's ID
 
     // The bot posts with its own permissions, so make sure the user could do this themselves.
     const memberPermissions = targetChannel.permissionsFor(interaction.member);
     if (!memberPermissions.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages])) {
       return interaction.reply({ content: "❌ You can't send messages in that channel.", flags: MessageFlags.Ephemeral });
     }
-    if (mentionType !== 'none' && !memberPermissions.has(PermissionFlagsBits.MentionEveryone)) {
+    const needsMentionEveryone = pingHere || pingEveryone || (pingRole && !pingRole.mentionable);
+    if (needsMentionEveryone && !memberPermissions.has(PermissionFlagsBits.MentionEveryone)) {
       return interaction.reply({
-        content: "❌ You don't have permission to mention @everyone or @here in that channel.",
+        content: "❌ You don't have permission to ping @everyone, @here or that role in that channel.",
         flags: MessageFlags.Ephemeral
       });
     }
@@ -71,11 +71,19 @@ module.exports = {
       .setDescription(`**Message:** ${msg}\n**Posted by:** ${interaction.user}\n**Time:** ${formatTimestamp()}`)
       .setColor(embedColour);
 
-    let mentionText = '';
-    if (mentionType === 'here') mentionText = '@here';
-    if (mentionType === 'everyone') mentionText = '@everyone';
+    const mentions = [];
+    if (pingEveryone) mentions.push('@everyone');
+    else if (pingRole) mentions.push(`<@&${pingRole.id}>`);
+    if (pingHere) mentions.push('@here');
 
-    await targetChannel.send({ content: mentionText, embeds: [embed] });
+    await targetChannel.send({
+      content: mentions.join(' ') || undefined,
+      embeds: [embed],
+      allowedMentions: {
+        parse: pingEveryone || pingHere ? ['everyone'] : [],
+        roles: pingRole && !pingEveryone ? [pingRole.id] : [],
+      },
+    });
 
     await interaction.reply({
       content: `✅ Embed sent in <#${targetChannel.id}>`,

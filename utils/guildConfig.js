@@ -7,7 +7,6 @@ const CHANNEL_TYPES = {
   verificationLogs: 'Verification Logs',
   ticketLogs: 'Ticket Logs',
   bugReports: 'Bug Reports',
-  suggestions: 'Suggestions',
   honeypot: 'Honeypot',
 };
 
@@ -18,6 +17,7 @@ const withDefaults = (guildId, doc) => ({
   guildId,
   channels: {},
   verifiedRoleIds: [],
+  ticketTypes: [],
   ...doc,
 });
 

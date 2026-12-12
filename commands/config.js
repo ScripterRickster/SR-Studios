@@ -11,7 +11,9 @@ const {
   updateGuildConfig,
 } = require('../utils/guildConfig');
 const { ensureHoneypotWarning } = require('../utils/honeypot');
+const { postTicketPanel, refreshTicketPanel } = require('../utils/tickets');
 
+const MAX_TICKET_TYPES = 25; // select menus hold at most 25 options
 const channelTypeChoices = Object.entries(CHANNEL_TYPES).map(([value, name]) => ({ name, value }));
 
 const reply = (interaction, content) => interaction.reply({ content, flags: MessageFlags.Ephemeral });
@@ -31,7 +33,9 @@ const handlers = {
           name: 'Tickets',
           value:
             `**Category:** ${config.ticketCategoryId ? `<#${config.ticketCategoryId}>` : 'Not set'}\n` +
-            `**Support Role:** ${config.supportRoleId ? `<@&${config.supportRoleId}>` : 'Not set'}`,
+            `**Support Role:** ${config.supportRoleId ? `<@&${config.supportRoleId}>` : 'Not set'}\n` +
+            `**Panel:** ${config.ticketPanel?.channelId ? `<#${config.ticketPanel.channelId}>` : 'Not posted'}\n` +
+            `**Types:** ${config.ticketTypes.map((type) => `\`${type.name}\``).join(', ') || 'None'}`,
         },
         { name: 'Verified Roles', value: config.verifiedRoleIds.map((id) => `<@&${id}>`).join(', ') || 'None' }
       )
@@ -43,9 +47,6 @@ const handlers = {
   async set_channel(interaction) {
     const type = interaction.options.getString('type');
     const channel = interaction.options.getChannel('channel');
-    if (channel.type === ChannelType.GuildForum && type !== 'suggestions') {
-      return reply(interaction, '❌ Only the Suggestions channel can be a forum channel.');
-    }
 
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     await updateGuildConfig(interaction.guild.id, { $set: { [`channels.${type}`]: channel.id } });
@@ -105,6 +106,52 @@ const handlers = {
     );
   },
 
+  async ticket_panel(interaction) {
+    const channel = interaction.options.getChannel('channel');
+    const { ticketTypes } = await getGuildConfig(interaction.guild.id);
+    if (!ticketTypes.length) {
+      return reply(interaction, '❌ Add at least one ticket type first with `/config ticket_types add`.');
+    }
+    const needed = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks];
+    if (!channel.permissionsFor(interaction.guild.members.me).has(needed)) {
+      return reply(interaction, `❌ I need the View Channel, Send Messages and Embed Links permissions in ${channel}.`);
+    }
+
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    await postTicketPanel(interaction.guild, channel);
+    await interaction.editReply(`✅ Posted the ticket panel in ${channel}.`);
+  },
+
+  ticket_types: {
+    async add(interaction) {
+      const name = interaction.options.getString('name').trim();
+      const description = interaction.options.getString('description')?.trim() || undefined;
+      const { ticketTypes } = await getGuildConfig(interaction.guild.id);
+      if (!name) return reply(interaction, '❌ The name cannot be empty.');
+      if (ticketTypes.some((type) => type.name.toLowerCase() === name.toLowerCase())) {
+        return reply(interaction, `❌ The ticket type \`${name}\` already exists.`);
+      }
+      if (ticketTypes.length >= MAX_TICKET_TYPES) {
+        return reply(interaction, `❌ You can have at most ${MAX_TICKET_TYPES} ticket types.`);
+      }
+
+      await updateGuildConfig(interaction.guild.id, { $push: { ticketTypes: { name, description } } });
+      await refreshTicketPanel(interaction.guild);
+      await reply(interaction, `✅ Added the ticket type \`${name}\`.`);
+    },
+
+    async remove(interaction) {
+      const name = interaction.options.getString('name');
+      const { ticketTypes } = await getGuildConfig(interaction.guild.id);
+      const type = ticketTypes.find((existing) => existing.name.toLowerCase() === name.toLowerCase());
+      if (!type) return reply(interaction, `❌ There is no ticket type called \`${name}\`.`);
+
+      await updateGuildConfig(interaction.guild.id, { $pull: { ticketTypes: { name: type.name } } });
+      await refreshTicketPanel(interaction.guild);
+      await reply(interaction, `✅ Removed the ticket type \`${type.name}\`.`);
+    },
+  },
+
   verified_roles: {
     async add(interaction) {
       const role = interaction.options.getRole('role');
@@ -147,9 +194,9 @@ module.exports = {
         .addChannelOption((opt) =>
           opt
             .setName('channel')
-            .setDescription('Channel to use (only Suggestions can be a forum)')
+            .setDescription('Channel to use')
             .setRequired(true)
-            .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement, ChannelType.GuildForum)
+            .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)
         )
     )
     .addSubcommand((sub) =>
@@ -176,6 +223,42 @@ module.exports = {
         )
         .addRoleOption((opt) => opt.setName('support_role').setDescription('Role that can see and help in tickets'))
     )
+    .addSubcommand((sub) =>
+      sub
+        .setName('ticket_panel')
+        .setDescription('Post the ticket panel (an embed with a ticket type menu) in a channel.')
+        .addChannelOption((opt) =>
+          opt
+            .setName('channel')
+            .setDescription('Channel to post the panel in')
+            .setRequired(true)
+            .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)
+        )
+    )
+    .addSubcommandGroup((group) =>
+      group
+        .setName('ticket_types')
+        .setDescription('The ticket types members can pick from the ticket panel.')
+        .addSubcommand((sub) =>
+          sub
+            .setName('add')
+            .setDescription('Add a ticket type.')
+            .addStringOption((opt) =>
+              opt.setName('name').setDescription('Ticket type name').setRequired(true).setMaxLength(50)
+            )
+            .addStringOption((opt) =>
+              opt.setName('description').setDescription('Short description shown in the menu').setMaxLength(100)
+            )
+        )
+        .addSubcommand((sub) =>
+          sub
+            .setName('remove')
+            .setDescription('Remove a ticket type.')
+            .addStringOption((opt) =>
+              opt.setName('name').setDescription('Ticket type to remove').setRequired(true).setAutocomplete(true)
+            )
+        )
+    )
     .addSubcommandGroup((group) =>
       group
         .setName('verified_roles')
@@ -193,6 +276,17 @@ module.exports = {
             .addRoleOption((opt) => opt.setName('role').setDescription('Role to stop giving').setRequired(true))
         )
     ),
+
+  async autocomplete(interaction) {
+    const { ticketTypes } = await getGuildConfig(interaction.guild.id);
+    const query = interaction.options.getFocused().toLowerCase();
+    await interaction.respond(
+      ticketTypes
+        .filter((type) => type.name.toLowerCase().includes(query))
+        .slice(0, 25)
+        .map((type) => ({ name: type.name, value: type.name }))
+    );
+  },
 
   async execute(interaction) {
     const group = interaction.options.getSubcommandGroup();

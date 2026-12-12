@@ -51,7 +51,7 @@ module.exports = {
     }
 
     const addedRoles = await applyVerifiedRoles(interaction.member, link);
-    if (addedRoles.length) await logVerification(interaction.member, link);
+    if (addedRoles.length) await logVerification(interaction.member, link, addedRoles);
 
     await interaction.editReply({
       content: `✅ You are linked to **[${link.robloxUsername}](<${robloxProfileUrl(link.robloxId)}>)**.${

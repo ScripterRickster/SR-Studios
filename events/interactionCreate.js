@@ -1,10 +1,11 @@
 const { Events, MessageFlags } = require('discord.js');
+const tickets = require('../utils/tickets');
 
-async function runCommand(command, interaction, client) {
-  if (!command) return;
+async function run(handler, interaction, client) {
+  if (!handler) return;
 
   try {
-    await command.execute(interaction, client);
+    await handler(interaction, client);
   } catch (err) {
     console.error(err);
     const content = 'There was an error executing this command.';
@@ -18,15 +19,23 @@ async function runCommand(command, interaction, client) {
   }
 }
 
+// Buttons and select menus, by custom ID
+const componentHandlers = {
+  [tickets.PANEL_SELECT_ID]: tickets.showTicketModal,
+  [tickets.CLOSE_BUTTON_ID]: tickets.confirmTicketClose,
+  [tickets.CONFIRM_CLOSE_ID]: (interaction) => tickets.closeTicket(interaction, interaction.channel),
+  // the old verification panel's button now starts the Roblox OAuth verification
+  verifybutton: (interaction, client) => client.commands.get('verify').execute(interaction, client),
+};
+
 module.exports = {
   name: Events.InteractionCreate,
   async execute(interaction, client) {
-    // Handle slash commands
     if (interaction.isChatInputCommand()) {
-      return runCommand(client.commands.get(interaction.commandName), interaction, client);
+      const command = client.commands.get(interaction.commandName);
+      return run(command?.execute.bind(command), interaction, client);
     }
 
-    // Autocomplete for options like the /suggest forum tag
     if (interaction.isAutocomplete()) {
       try {
         await client.commands.get(interaction.commandName)?.autocomplete?.(interaction);
@@ -36,9 +45,12 @@ module.exports = {
       return;
     }
 
-    // The old verification panel's button now starts the Roblox OAuth verification
-    if (interaction.isButton() && interaction.customId === 'verifybutton') {
-      return runCommand(client.commands.get('verify'), interaction, client);
+    if (interaction.isMessageComponent()) {
+      return run(componentHandlers[interaction.customId], interaction, client);
+    }
+
+    if (interaction.isModalSubmit() && interaction.customId.startsWith(tickets.MODAL_ID_PREFIX)) {
+      return run(tickets.submitTicketModal, interaction, client);
     }
   },
 };

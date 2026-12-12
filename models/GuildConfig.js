@@ -8,6 +8,8 @@ module.exports = mongoose.model(
     channels: { type: Map, of: String, default: {} },
     ticketCategoryId: String,
     supportRoleId: String,
+    ticketTypes: { type: [{ _id: false, name: String, description: String }], default: [] },
+    ticketPanel: { channelId: String, messageId: String },
     verifiedRoleIds: { type: [String], default: [] },
   })
 );
