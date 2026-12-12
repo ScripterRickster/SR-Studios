@@ -32,13 +32,6 @@ async function loadStatus() {
           .filter(Boolean)
           .join(' · ')
       : 'Offline';
-
-    if (!data.verification) {
-      const verifyButton = document.getElementById('verify-button');
-      verifyButton.removeAttribute('href');
-      verifyButton.classList.add('disabled');
-      verifyButton.textContent = 'Verification unavailable';
-    }
   } catch {
     if (text) text.textContent = 'Status unavailable';
   }

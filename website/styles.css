@@ -189,15 +189,6 @@ code {
   font-size: 0.9rem;
 }
 
-.button.disabled {
-  background: var(--surface);
-  border-color: var(--border);
-  box-shadow: none;
-  color: var(--muted);
-  cursor: not-allowed;
-  transform: none;
-}
-
 /* ---------- hero ---------- */
 
 .hero {
