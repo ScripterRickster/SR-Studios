@@ -1,6 +1,6 @@
 const { ActivityType, Events } = require('discord.js');
 const { ensureHoneypotWarning } = require('../utils/honeypot');
-const { refreshTicketPanel } = require('../utils/tickets');
+const { refreshTicketPanel, setMissingTicketExpiry } = require('../utils/tickets');
 
 module.exports = {
   name: Events.ClientReady,
@@ -18,6 +18,7 @@ module.exports = {
         console.error(`Honeypot warning check failed in ${guild.name}:`, err)
       );
       refreshTicketPanel(guild).catch((err) => console.error(`Ticket panel refresh failed in ${guild.name}:`, err));
+      setMissingTicketExpiry(guild).catch((err) => console.error(`Ticket expiry backfill failed in ${guild.name}:`, err));
     }
   },
 };

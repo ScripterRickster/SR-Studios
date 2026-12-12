@@ -12,6 +12,7 @@ const {
 } = require('../utils/guildConfig');
 const { ensureHoneypotWarning } = require('../utils/honeypot');
 const { postTicketPanel, refreshTicketPanel } = require('../utils/tickets');
+const { pluralize } = require('../utils/format');
 
 const MAX_TICKET_TYPES = 25; // select menus hold at most 25 options
 const channelTypeChoices = Object.entries(CHANNEL_TYPES).map(([value, name]) => ({ name, value }));
@@ -35,7 +36,8 @@ const handlers = {
             `**Category:** ${config.ticketCategoryId ? `<#${config.ticketCategoryId}>` : 'Not set'}\n` +
             `**Support Role:** ${config.supportRoleId ? `<@&${config.supportRoleId}>` : 'Not set'}\n` +
             `**Panel:** ${config.ticketPanel?.channelId ? `<#${config.ticketPanel.channelId}>` : 'Not posted'}\n` +
-            `**Types:** ${config.ticketTypes.map((type) => `\`${type.name}\``).join(', ') || 'None'}`,
+            `**Types:** ${config.ticketTypes.map((type) => `\`${type.name}\``).join(', ') || 'None'}\n` +
+            `**Transcripts Kept:** ${pluralize(config.transcriptRetentionDays, 'day')}`,
         },
         { name: 'Verified Roles', value: config.verifiedRoleIds.map((id) => `<@&${id}>`).join(', ') || 'None' }
       )
@@ -89,20 +91,23 @@ const handlers = {
   async tickets(interaction) {
     const category = interaction.options.getChannel('category');
     const supportRole = interaction.options.getRole('support_role');
-    if (!category && !supportRole) {
-      return reply(interaction, 'Provide a category, a support role, or both.');
+    const transcriptDays = interaction.options.getInteger('transcript_days');
+    if (!category && !supportRole && !transcriptDays) {
+      return reply(interaction, 'Provide a category, a support role or how many days transcripts are kept.');
     }
 
     const update = {};
     if (category) update.ticketCategoryId = category.id;
     if (supportRole) update.supportRoleId = supportRole.id;
+    if (transcriptDays) update.transcriptRetentionDays = transcriptDays;
     await updateGuildConfig(interaction.guild.id, { $set: update });
 
     await reply(
       interaction,
       'Ticket settings updated.' +
         (category ? `\n**Category:** ${category}` : '') +
-        (supportRole ? `\n**Support Role:** ${supportRole}` : '')
+        (supportRole ? `\n**Support Role:** ${supportRole}` : '') +
+        (transcriptDays ? `\n**Transcripts Kept:** ${pluralize(transcriptDays, 'day')} (for tickets closed from now on)` : '')
     );
   },
 
@@ -214,7 +219,7 @@ module.exports = {
     .addSubcommand((sub) =>
       sub
         .setName('tickets')
-        .setDescription('Set the ticket category and/or support role.')
+        .setDescription('Set the ticket category, support role and how long transcripts are kept.')
         .addChannelOption((opt) =>
           opt
             .setName('category')
@@ -222,6 +227,13 @@ module.exports = {
             .addChannelTypes(ChannelType.GuildCategory)
         )
         .addRoleOption((opt) => opt.setName('support_role').setDescription('Role that can see and help in tickets'))
+        .addIntegerOption((opt) =>
+          opt
+            .setName('transcript_days')
+            .setDescription('Days closed tickets and their transcripts are kept before being deleted (default 30)')
+            .setMinValue(1)
+            .setMaxValue(365)
+        )
     )
     .addSubcommand((sub) =>
       sub

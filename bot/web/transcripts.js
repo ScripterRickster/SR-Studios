@@ -1,7 +1,7 @@
 const express = require('express');
 const Ticket = require('../models/Ticket');
 const { getBaseUrl } = require('../utils/verification');
-const { renderTranscript } = require('../utils/transcripts');
+const { renderTranscript, transcriptFileName } = require('../utils/transcripts');
 const { randomToken, readCookie, discordAuthorizeUrl, fetchDiscordUser, sendPage } = require('./common');
 
 const SESSION_COOKIE = 'sr_session';
@@ -75,7 +75,8 @@ module.exports = function createTranscriptRouter() {
     res.redirect(303, '/');
   });
 
-  router.get('/:id', async (req, res) => {
+  // Calls `respond` with the transcript if the signed-in user can see it, otherwise asks them to sign in or shows an error.
+  const withTranscript = (respond) => async (req, res) => {
     const { id } = req.params;
     if (!TRANSCRIPT_ID.test(id)) return sendError(res, 404, 'Transcript Not Found', "This transcript doesn't exist.");
 
@@ -84,21 +85,35 @@ module.exports = function createTranscriptRouter() {
 
     try {
       const ticket = await Ticket.findById(id).lean();
+      // MongoDB can take a minute to delete a ticket after it expires
+      const expired = ticket?.expiresAt && ticket.expiresAt <= Date.now();
       // The same answer for missing and forbidden transcripts, so IDs can't be probed
-      if (!ticket?.transcript || !ticket.participants.some(({ userId }) => userId === session.userId)) {
+      if (!ticket?.transcript || expired || !ticket.participants.some(({ userId }) => userId === session.userId)) {
         return sendPage(res, 404, {
           title: 'Transcript Not Found',
-          message: `This transcript doesn't exist, or you (${session.username}) weren't part of the ticket. Only the people involved in a ticket can view its transcript.`,
+          message: `This transcript doesn't exist, has been deleted, or you (${session.username}) weren't part of the ticket. Only the people involved in a ticket can view its transcript.`,
           actions:
             '<form method="post" action="/transcripts/logout"><button class="button" type="submit">Sign out</button></form>',
         });
       }
-      res.type('html').send(renderTranscript(ticket));
+      respond(res, ticket);
     } catch (err) {
       console.error('Transcript error:', err);
       sendError(res, 500, 'Something Went Wrong', "The transcript couldn't be loaded. Please try again later.");
     }
-  });
+  };
+
+  router.get(
+    '/:id',
+    withTranscript((res, ticket) =>
+      res.type('html').send(renderTranscript(ticket, { downloadUrl: `/transcripts/${ticket._id}/download` }))
+    )
+  );
+
+  router.get(
+    '/:id/download',
+    withTranscript((res, ticket) => res.attachment(transcriptFileName(ticket)).send(renderTranscript(ticket)))
+  );
 
   return router;
 };

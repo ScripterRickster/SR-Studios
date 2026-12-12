@@ -10,6 +10,8 @@ module.exports = mongoose.model(
     supportRoleId: String,
     ticketTypes: { type: [{ _id: false, name: String, description: String }], default: [] },
     ticketPanel: { channelId: String, messageId: String },
+    // how long closed tickets and their transcripts are kept
+    transcriptRetentionDays: { type: Number, default: 30 },
     verifiedRoleIds: { type: [String], default: [] },
   })
 );

@@ -14,8 +14,8 @@ const {
 const Ticket = require('../models/Ticket');
 const { getGuildConfig, updateGuildConfig } = require('./guildConfig');
 const { sendLog } = require('./logs');
-const { truncate } = require('./format');
-const { fetchTicketMessages, toTranscriptMessage, renderTranscript } = require('./transcripts');
+const { truncate, pluralize } = require('./format');
+const { fetchTicketMessages, toTranscriptMessage, renderTranscript, transcriptFileName } = require('./transcripts');
 const { getBaseUrl, isDiscordLoginConfigured } = require('./verification');
 
 const PANEL_SELECT_ID = 'ticket:open';
@@ -24,6 +24,7 @@ const CLAIM_BUTTON_ID = 'ticket:claim';
 const CLOSE_BUTTON_ID = 'ticket:close';
 const CLOSE_WITH_TRANSCRIPT_ID = 'ticket:close:transcript';
 const CLOSE_WITHOUT_TRANSCRIPT_ID = 'ticket:close:confirm';
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 const TICKET_PERMISSIONS = [
   PermissionFlagsBits.ViewChannel,
@@ -264,8 +265,8 @@ async function displayName(guild, userId) {
   return user?.displayName ?? userId;
 }
 
-function buildClosedEmbed(ticket) {
-  const timestamp = (date) => `<t:${Math.floor(new Date(date).getTime() / 1000)}:f>`;
+function buildClosedEmbed(ticket, { transcriptOnline }) {
+  const timestamp = (date, style = 'f') => `<t:${Math.floor(new Date(date).getTime() / 1000)}:${style}>`;
   const embed = new EmbedBuilder()
     .setTitle('Ticket Closed')
     .addFields(
@@ -280,6 +281,12 @@ function buildClosedEmbed(ticket) {
     .setColor('#2b7bff')
     .setTimestamp(ticket.closedAt);
   if (ticket.closeReason) embed.addFields({ name: 'Reason', value: truncate(ticket.closeReason, 1024) });
+  if (transcriptOnline) {
+    embed.addFields({
+      name: 'Transcript Available Until',
+      value: `${timestamp(ticket.expiresAt, 'D')} (${timestamp(ticket.expiresAt, 'R')})`,
+    });
+  }
   return embed;
 }
 
@@ -300,7 +307,14 @@ async function closeTicket(interaction, channel, { reason, transcript = false } 
     [...participantIds].map(async (userId) => ({ userId, name: await displayName(guild, userId) }))
   );
 
-  const update = { closedAt: new Date(), closedById: user.id, participants };
+  const { transcriptRetentionDays } = await getGuildConfig(guild.id);
+  const closedAt = new Date();
+  const update = {
+    closedAt,
+    closedById: user.id,
+    participants,
+    expiresAt: new Date(closedAt.getTime() + transcriptRetentionDays * DAY_MS),
+  };
   if (reason) update.closeReason = reason;
   if (transcript) update.transcript = messages.map(toTranscriptMessage);
   // Saved before the channel is deleted so nothing is lost if saving fails
@@ -309,7 +323,7 @@ async function closeTicket(interaction, channel, { reason, transcript = false } 
 
   const transcriptUrl = transcript && isDiscordLoginConfigured() ? `${getBaseUrl()}/transcripts/${ticket._id}` : null;
   const summary = {
-    embeds: [buildClosedEmbed(ticket)],
+    embeds: [buildClosedEmbed(ticket, { transcriptOnline: Boolean(transcriptUrl) })],
     components: transcriptUrl
       ? [
           new ActionRowBuilder().addComponents(
@@ -323,14 +337,22 @@ async function closeTicket(interaction, channel, { reason, transcript = false } 
   if (transcript) {
     await interaction.client.users
       .send(ticket.openerId, {
-        content: `Your ticket in **${guild.name}** was closed. A copy of the transcript is attached.`,
+        content:
+          `Your ticket in **${guild.name}** was closed. A copy of the transcript is attached.` +
+          (transcriptUrl ? ` You can also view it online for the next ${pluralize(transcriptRetentionDays, 'day')}.` : ''),
         ...summary,
-        files: [
-          new AttachmentBuilder(Buffer.from(renderTranscript(ticket)), { name: `transcript-${ticket.channelName}.html` }),
-        ],
+        files: [new AttachmentBuilder(Buffer.from(renderTranscript(ticket)), { name: transcriptFileName(ticket) })],
       })
       .catch(() => {});
   }
+}
+
+// Tickets closed before they had an expiry date get one from the server's current retention setting.
+async function setMissingTicketExpiry(guild) {
+  const { transcriptRetentionDays } = await getGuildConfig(guild.id);
+  await Ticket.updateMany({ guildId: guild.id, closedAt: { $ne: null }, expiresAt: null }, [
+    { $set: { expiresAt: { $add: ['$closedAt', transcriptRetentionDays * DAY_MS] } } },
+  ]);
 }
 
 module.exports = {
@@ -348,4 +370,5 @@ module.exports = {
   claimTicket,
   confirmTicketClose,
   closeTicket,
+  setMissingTicketExpiry,
 };

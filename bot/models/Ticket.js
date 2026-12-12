@@ -39,5 +39,7 @@ module.exports = mongoose.model(
     participants: [{ _id: false, userId: String, name: String }],
     // Only saved when the ticket is closed with a transcript
     transcript: { type: [transcriptMessageSchema], default: undefined },
+    // Set when the ticket is closed. MongoDB deletes the ticket, transcript included, at this time.
+    expiresAt: { type: Date, expires: 0 },
   })
 );

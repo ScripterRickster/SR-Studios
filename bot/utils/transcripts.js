@@ -1,7 +1,8 @@
 const { cleanContent } = require('discord.js');
-const { escapeHtml } = require('./format');
+const { escapeHtml, pluralize } = require('./format');
 
 const MAX_MESSAGES = 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 // The ticket's messages, oldest first, without system messages like pins.
 async function fetchTicketMessages(channel) {
@@ -70,8 +71,9 @@ function renderMessage(message) {
 </article>`;
 }
 
-// A standalone HTML page, used both on the website and as the file sent to the ticket opener.
-function renderTranscript(ticket) {
+// A standalone HTML page, used on the website and as the downloadable copy. The website version passes
+// `downloadUrl` to add a toolbar showing how long the transcript stays online.
+function renderTranscript(ticket, { downloadUrl } = {}) {
   const names = new Map(ticket.participants.map(({ userId, name }) => [userId, name]));
   const nameOf = (userId) => escapeHtml(names.get(userId) ?? userId ?? 'Unknown');
   const details = [
@@ -84,6 +86,15 @@ function renderTranscript(ticket) {
     ['Users involved', ticket.participants.map(({ name }) => escapeHtml(name)).join(', ')],
   ];
   if (ticket.closeReason) details.push(['Close reason', escapeHtml(ticket.closeReason)]);
+
+  let toolbar = '';
+  if (downloadUrl) {
+    const daysLeft = Math.max(1, Math.ceil((new Date(ticket.expiresAt) - Date.now()) / DAY_MS));
+    const expiry = ticket.expiresAt
+      ? `<strong>${pluralize(daysLeft, 'day')} left</strong> to view this transcript here. It will be deleted on ${formatDate(ticket.expiresAt)}. `
+      : '';
+    toolbar = `<div class="toolbar"><p>${expiry}Download a copy to keep it.</p><a class="download" href="${escapeHtml(downloadUrl)}">Download</a></div>`;
+  }
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -116,10 +127,16 @@ function renderTranscript(ticket) {
   .field { margin-top: 6px; }
   .attachment { display: block; margin-top: 6px; color: #6ea8ff; overflow-wrap: anywhere; }
   .empty { color: #9ba3b8; }
+  .toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; margin-bottom: 24px; padding: 14px 18px; border: 1px solid rgba(255, 255, 255, 0.09); border-radius: 12px; background: rgba(255, 255, 255, 0.04); }
+  .toolbar p { flex: 1 1 320px; margin: 0; color: #9ba3b8; }
+  .toolbar strong { color: #f0a27c; }
+  .download { padding: 8px 20px; border-radius: 999px; background: #2b7bff; color: #fff; font-weight: 600; text-decoration: none; }
+  .download:hover { background: #4a8fff; }
 </style>
 </head>
 <body>
 <main>
+  ${toolbar}
   <header>
     <p class="eyebrow">SR Studios Ticket Transcript</p>
     <h1>#${escapeHtml(ticket.channelName)}</h1>
@@ -131,4 +148,6 @@ function renderTranscript(ticket) {
 </html>`;
 }
 
-module.exports = { fetchTicketMessages, toTranscriptMessage, renderTranscript };
+const transcriptFileName = (ticket) => `transcript-${ticket.channelName}.html`;
+
+module.exports = { fetchTicketMessages, toTranscriptMessage, renderTranscript, transcriptFileName };

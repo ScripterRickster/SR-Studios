@@ -18,6 +18,7 @@ const withDefaults = (guildId, doc) => ({
   channels: {},
   verifiedRoleIds: [],
   ticketTypes: [],
+  transcriptRetentionDays: 30,
   ...doc,
 });
 
