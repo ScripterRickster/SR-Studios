@@ -9,7 +9,7 @@ module.exports = {
     if (oldMessage.content === newMessage.content) return;
 
     const embed = new EmbedBuilder()
-      .setTitle('✏️ Message Edited')
+      .setTitle('Message Edited')
       .setDescription(
         `**User Profile:** <@${newMessage.author.id}>\n**Channel:** <#${newMessage.channelId}>\n**Old:** ${truncate(oldMessage.content, 1900)}\n**New:** ${truncate(newMessage.content, 1900)}`
       )

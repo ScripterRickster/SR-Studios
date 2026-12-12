@@ -13,9 +13,15 @@ module.exports = {
     .addStringOption(option =>
       option.setName('reason')
         .setDescription('Reason for closing')
-        .setRequired(true)),
+        .setRequired(true))
+    .addBooleanOption(option =>
+      option.setName('transcript')
+        .setDescription('Save a transcript and send a copy to the person who opened the ticket (default: no)')),
 
   async execute(interaction) {
-    await closeTicket(interaction, interaction.options.getChannel('ticket'), interaction.options.getString('reason'));
+    await closeTicket(interaction, interaction.options.getChannel('ticket'), {
+      reason: interaction.options.getString('reason'),
+      transcript: interaction.options.getBoolean('transcript') ?? false,
+    });
   }
 };

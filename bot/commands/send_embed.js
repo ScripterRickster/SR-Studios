@@ -56,12 +56,12 @@ module.exports = {
     // The bot posts with its own permissions, so make sure the user could do this themselves.
     const memberPermissions = targetChannel.permissionsFor(interaction.member);
     if (!memberPermissions.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages])) {
-      return interaction.reply({ content: "❌ You can't send messages in that channel.", flags: MessageFlags.Ephemeral });
+      return interaction.reply({ content: "You can't send messages in that channel.", flags: MessageFlags.Ephemeral });
     }
     const needsMentionEveryone = pingHere || pingEveryone || (pingRole && !pingRole.mentionable);
     if (needsMentionEveryone && !memberPermissions.has(PermissionFlagsBits.MentionEveryone)) {
       return interaction.reply({
-        content: "❌ You don't have permission to ping @everyone, @here or that role in that channel.",
+        content: "You don't have permission to ping @everyone, @here or that role in that channel.",
         flags: MessageFlags.Ephemeral
       });
     }
@@ -86,10 +86,10 @@ module.exports = {
     });
 
     await interaction.reply({
-      content: `✅ Embed sent in <#${targetChannel.id}>`,
+      content: `Embed sent in <#${targetChannel.id}>`,
       flags: MessageFlags.Ephemeral
     });
 
-    await sendLog(interaction.guild, 'moderationLogs', `📢 <@${interaction.member.id}> sent an embed to <#${targetChannel.id}>: **${title}**`);
+    await sendLog(interaction.guild, 'moderationLogs', `<@${interaction.member.id}> sent an embed to <#${targetChannel.id}>: **${title}**`);
   }
 };

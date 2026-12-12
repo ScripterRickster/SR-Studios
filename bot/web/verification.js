@@ -2,8 +2,16 @@ const crypto = require('node:crypto');
 const express = require('express');
 const RobloxLink = require('../models/RobloxLink');
 const { getBaseUrl, verifyInAllGuilds } = require('../utils/verification');
+const {
+  randomToken,
+  readCookie,
+  postForm,
+  getWithToken,
+  discordAuthorizeUrl,
+  fetchDiscordUser,
+  sendPage: sendSitePage,
+} = require('./common');
 
-const DISCORD_API = 'https://discord.com/api/v10';
 const ROBLOX_OAUTH = 'https://apis.roblox.com/oauth/v1';
 const COOKIE = 'sr_verify';
 const FLOW_TTL = 10 * 60 * 1000;
@@ -13,70 +21,19 @@ const MAX_FLOWS = 5000;
 // that started it stops someone from sending their link to another person to link that person's Roblox account.
 const flows = new Map();
 
-const randomToken = () => crypto.randomBytes(32).toString('base64url');
-
-const escapeHtml = (text) =>
-  String(text).replace(
-    /[&<>"']/g,
-    (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]
-  );
-
 function sendPage(res, status, title, message) {
-  const success = status < 400;
-  const action = success
-    ? '<a class="button" href="https://discord.com/app">Open Discord</a>'
-    : '<a class="button" href="/verify">Try again</a>';
-
-  res.status(status).type('html').send(`<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>${escapeHtml(title)} | SR Studios Bot</title>
-  <link rel="icon" type="image/png" href="/images/Main_Logo.png">
-  <link rel="stylesheet" href="/styles.css">
-</head>
-<body>
-  <header class="site-header">
-    <a class="brand" href="/">
-      <img src="/images/Main_Logo.png" alt="" width="36" height="36">
-      <span>SR Studios</span>
-    </a>
-  </header>
-
-  <main class="result">
-    <div class="card result-card">
-      <span class="result-icon ${success ? 'success' : 'error'}" aria-hidden="true">${success ? '✓' : '✕'}</span>
-      <h1>${escapeHtml(title)}</h1>
-      <p>${escapeHtml(message)}</p>
-      <div class="actions">
-        ${action}
-        <a class="button button-outline" href="/">Home</a>
-      </div>
-    </div>
-  </main>
-
-  <footer class="site-footer">
-    <p>© SR Studios. Not affiliated with Roblox Corporation or Discord Inc.</p>
-    <nav aria-label="Legal">
-      <a href="/privacy">Privacy Policy</a>
-      <a href="/terms">Terms of Service</a>
-      <a href="/license">Asset License</a>
-    </nav>
-  </footer>
-</body>
-</html>`);
+  const actions =
+    status < 400
+      ? '<a class="button" href="https://discord.com/app">Open Discord</a>'
+      : '<a class="button" href="/verify">Try again</a>';
+  sendSitePage(res, status, { title, message, actions });
 }
 
 const sendExpiredPage = (res) =>
   sendPage(res, 400, 'Verification Expired', 'This verification session is invalid or has expired. Please start again.');
 
 function getFlow(req) {
-  const sessionId = req.headers.cookie
-    ?.split(';')
-    .map((cookie) => cookie.trim())
-    .find((cookie) => cookie.startsWith(`${COOKIE}=`))
-    ?.slice(COOKIE.length + 1);
+  const sessionId = readCookie(req, COOKIE);
   const flow = sessionId && flows.get(sessionId);
   if (!flow || flow.expiresAt < Date.now() || req.query.state !== flow.state) return null;
   return { sessionId, flow };
@@ -85,26 +42,6 @@ function getFlow(req) {
 function endFlow(res, sessionId) {
   flows.delete(sessionId);
   res.clearCookie(COOKIE, { path: '/verify' });
-}
-
-async function postForm(url, params) {
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams(params),
-    signal: AbortSignal.timeout(10_000),
-  });
-  if (!res.ok) throw new Error(`POST ${url} failed with ${res.status}: ${await res.text()}`);
-  return res.json();
-}
-
-async function getWithToken(url, accessToken) {
-  const res = await fetch(url, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-    signal: AbortSignal.timeout(10_000),
-  });
-  if (!res.ok) throw new Error(`GET ${url} failed with ${res.status}`);
-  return res.json();
 }
 
 module.exports = function createVerificationRouter(client) {
@@ -139,15 +76,7 @@ module.exports = function createVerificationRouter(client) {
       path: '/verify',
     });
 
-    const params = new URLSearchParams({
-      client_id: process.env.botclientid,
-      response_type: 'code',
-      redirect_uri: discordRedirectUri,
-      scope: 'identify',
-      state,
-      prompt: 'none',
-    });
-    res.redirect(`https://discord.com/oauth2/authorize?${params}`);
+    res.redirect(discordAuthorizeUrl(discordRedirectUri, state));
   });
 
   // Step 2: back from Discord, now sign in with Roblox.
@@ -160,14 +89,7 @@ module.exports = function createVerificationRouter(client) {
     }
 
     try {
-      const token = await postForm(`${DISCORD_API}/oauth2/token`, {
-        client_id: process.env.botclientid,
-        client_secret: process.env.botclientsecret,
-        grant_type: 'authorization_code',
-        code: req.query.code,
-        redirect_uri: discordRedirectUri,
-      });
-      const discordUser = await getWithToken(`${DISCORD_API}/users/@me`, token.access_token);
+      const discordUser = await fetchDiscordUser(req.query.code, discordRedirectUri);
 
       const { flow } = session;
       flow.discordId = discordUser.id;
@@ -185,7 +107,7 @@ module.exports = function createVerificationRouter(client) {
       });
       res.redirect(`${ROBLOX_OAUTH}/authorize?${params}`);
     } catch (err) {
-      console.error('❌ Discord OAuth error:', err);
+      console.error('Discord OAuth error:', err);
       endFlow(res, session.sessionId);
       sendPage(res, 502, 'Verification Failed', 'Something went wrong while signing in with Discord. Please try again.');
     }
@@ -230,7 +152,7 @@ module.exports = function createVerificationRouter(client) {
         `Your Discord account is now linked to the Roblox account ${link.robloxUsername}. You can close this tab and head back to Discord.`
       );
     } catch (err) {
-      console.error('❌ Roblox OAuth error:', err);
+      console.error('Roblox OAuth error:', err);
       sendPage(res, 502, 'Verification Failed', 'Something went wrong while signing in with Roblox. Please try again.');
     }
   });

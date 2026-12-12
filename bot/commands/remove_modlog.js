@@ -20,16 +20,16 @@ module.exports = {
       ? await Modlog.findOne({ _id: id, guildId: interaction.guild.id })
       : null;
     if (!log) {
-      return interaction.reply({ content: '❌ Modlog not found.', flags: MessageFlags.Ephemeral });
+      return interaction.reply({ content: 'Modlog not found.', flags: MessageFlags.Ephemeral });
     }
 
     await log.deleteOne();
-    await interaction.reply({ content: `✅ Deleted modlog \`${id}\`.`, flags: MessageFlags.Ephemeral });
+    await interaction.reply({ content: `Deleted modlog \`${id}\`.`, flags: MessageFlags.Ephemeral });
 
     await sendLog(interaction.guild, 'moderationLogs', {
       embeds: [
         new EmbedBuilder()
-          .setTitle('🗑️ Modlog Removed')
+          .setTitle('Modlog Removed')
           .addFields(
             { name: 'Modlog', value: `${log.type} on <@${log.userId}> (\`${id}\`)`, inline: true },
             { name: 'Removed By', value: `${interaction.user}`, inline: true },

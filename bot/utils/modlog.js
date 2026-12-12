@@ -18,7 +18,7 @@ async function recordModAction({ guild, user: moderator }, { type, user, reason,
   await sendLog(guild, 'moderationLogs', {
     embeds: [
       new EmbedBuilder()
-        .setTitle(`🔨 ${type}`)
+        .setTitle(type)
         .addFields(
           { name: 'User', value: `${user} (${user.id})`, inline: true },
           { name: 'Moderator', value: `${moderator}`, inline: true },

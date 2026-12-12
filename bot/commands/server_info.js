@@ -14,17 +14,17 @@ module.exports = {
     const voiceChannels = guild.channels.cache.filter(c => c.type === ChannelType.GuildVoice).size;
 
     const embed = new EmbedBuilder()
-      .setTitle(`📊 Server Info: ${guild.name}`)
+      .setTitle(`Server Info: ${guild.name}`)
       .setThumbnail(guild.iconURL())
       .setColor('#00b0f4')
       .addFields(
-        { name: '🆔 Server ID', value: guild.id, inline: true },
-        { name: '👑 Owner', value: owner.user.username, inline: true },
-        { name: '📅 Created On', value: `<t:${Math.floor(guild.createdTimestamp / 1000)}:F>`, inline: true },
-        { name: '👥 Members', value: `${guild.memberCount}`, inline: true },
-        { name: '💬 Channels', value: `${totalChannels} total\n📝 ${textChannels} text\n🔊 ${voiceChannels} voice`, inline: true },
-        { name: '🎭 Roles', value: `${guild.roles.cache.size}`, inline: true },
-        { name: '🚀 Boosts', value: `Level ${guild.premiumTier} with ${guild.premiumSubscriptionCount} boosts`, inline: true }
+        { name: 'Server ID', value: guild.id, inline: true },
+        { name: 'Owner', value: owner.user.username, inline: true },
+        { name: 'Created On', value: `<t:${Math.floor(guild.createdTimestamp / 1000)}:F>`, inline: true },
+        { name: 'Members', value: `${guild.memberCount}`, inline: true },
+        { name: 'Channels', value: `${totalChannels} total\n${textChannels} text\n${voiceChannels} voice`, inline: true },
+        { name: 'Roles', value: `${guild.roles.cache.size}`, inline: true },
+        { name: 'Boosts', value: `Level ${guild.premiumTier} with ${guild.premiumSubscriptionCount} boosts`, inline: true }
       )
       .setFooter({ text: `Requested by ${interaction.user.username}`, iconURL: interaction.user.displayAvatarURL() });
 

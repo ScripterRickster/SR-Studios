@@ -14,15 +14,15 @@ module.exports = {
     const reason = interaction.options.getString('reason');
 
     if (!target?.isCommunicationDisabled()) {
-      return interaction.reply({ content: '❌ That user is not muted.', flags: MessageFlags.Ephemeral });
+      return interaction.reply({ content: 'That user is not muted.', flags: MessageFlags.Ephemeral });
     }
     if (!target.moderatable) {
-      return interaction.reply({ content: '❌ Cannot unmute this user.', flags: MessageFlags.Ephemeral });
+      return interaction.reply({ content: 'Cannot unmute this user.', flags: MessageFlags.Ephemeral });
     }
 
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     await target.timeout(null, reason);
     await recordModAction(interaction, { type: 'Unmute', user: target.user, reason });
-    await interaction.editReply(`✅ Unmuted <@${target.id}>.`);
+    await interaction.editReply(`Unmuted <@${target.id}>.`);
   }
 };

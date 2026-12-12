@@ -21,7 +21,7 @@ module.exports = {
     const entries = [];
     let length = 0;
     for (const log of logs) {
-      const entry = `📝 **Type:** ${log.type}\n👮 **Moderator:** <@${log.moderatorId}>\n📅 **Date:** ${log.timestamp}\n🗒️ **Reason:** ${truncate(log.reason ?? '', 500)}\n⏱️ **Duration:** ${log.duration}\n🆔 \`${log._id}\``;
+      const entry = `**Type:** ${log.type}\n**Moderator:** <@${log.moderatorId}>\n**Date:** ${log.timestamp}\n**Reason:** ${truncate(log.reason ?? '', 500)}\n**Duration:** ${log.duration}\n**ID:** \`${log._id}\``;
       if (length + entry.length + 2 > 4000) break;
       entries.push(entry);
       length += entry.length + 2;

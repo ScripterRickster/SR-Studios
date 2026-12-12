@@ -17,8 +17,8 @@ const client = new Client({
 mongoose.connect(process.env.mongodb, {
   useNewUrlParser: true,
   useUnifiedTopology: true,
-}).then(() => console.log('✅ MongoDB connected'))
-  .catch(err => console.error('❌ MongoDB error:', err));
+}).then(() => console.log('MongoDB connected'))
+  .catch(err => console.error('MongoDB error:', err));
 
 // Command loading
 client.commands = new Collection();
@@ -39,9 +39,9 @@ const rest = new REST({ version: '10' }).setToken(process.env.token);
       Routes.applicationGuildCommands(process.env.botclientid, process.env.serverid),
       { body: commands }
     );
-    console.log(`✅ Registered ${data.length} commands`);
+    console.log(`Registered ${data.length} commands`);
   } catch (err) {
-    console.error('❌ Command registration error:', err);
+    console.error('Command registration error:', err);
   }
 })();
 
@@ -57,8 +57,8 @@ for (const file of eventFiles) {
 }
 
 // Log errors instead of letting them crash the bot
-client.on(Events.Error, err => console.error('❌ Discord client error:', err));
-process.on('unhandledRejection', err => console.error('❌ Unhandled promise rejection:', err));
+client.on(Events.Error, err => console.error('Discord client error:', err));
+process.on('unhandledRejection', err => console.error('Unhandled promise rejection:', err));
 
 startWebServer(client);
 
@@ -72,6 +72,6 @@ if (process.env.publicurl) {
 }
 
 client.login(process.env.token).catch(err => {
-  console.error('❌ Login failed:', err);
+  console.error('Login failed:', err);
   process.exit(1);
 });

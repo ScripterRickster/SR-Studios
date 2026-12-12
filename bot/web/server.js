@@ -2,7 +2,12 @@ const express = require("express");
 const path = require("path");
 const { ApplicationCommandOptionType } = require("discord.js");
 const createVerificationRouter = require("./verification");
-const { isVerificationConfigured, missingVerificationEnv } = require("../utils/verification");
+const createTranscriptRouter = require("./transcripts");
+const {
+  isVerificationConfigured,
+  isDiscordLoginConfigured,
+  missingVerificationEnv,
+} = require("../utils/verification");
 
 const WEBSITE_DIR = path.join(__dirname, "..", "..", "website");
 
@@ -55,7 +60,14 @@ function startWebServer(client) {
   if (isVerificationConfigured()) {
     server.use("/verify", createVerificationRouter(client));
   } else {
-    console.warn(`⚠️ Roblox verification is disabled. Missing environment variables: ${missingVerificationEnv().join(", ")}`);
+    console.warn(`Roblox verification is disabled. Missing environment variables: ${missingVerificationEnv().join(", ")}`);
+  }
+
+  // Ticket transcripts, which need a Discord sign-in to view
+  if (isDiscordLoginConfigured()) {
+    server.use("/transcripts", createTranscriptRouter());
+  } else {
+    console.warn("Ticket transcripts can't be viewed on the website until publicurl, botclientid and botclientsecret are set.");
   }
 
   const PORT = process.env.PORT || 3000;

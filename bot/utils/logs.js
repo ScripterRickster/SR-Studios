@@ -10,7 +10,7 @@ async function sendLog(guild, type, payload) {
     const options = typeof payload === 'string' ? { content: payload } : payload;
     await channel.send({ allowedMentions: { parse: [] }, ...options });
   } catch (err) {
-    console.error(`❌ Failed to send ${type} log in ${guild.name}:`, err);
+    console.error(`Failed to send ${type} log in ${guild.name}:`, err);
   }
 }
 

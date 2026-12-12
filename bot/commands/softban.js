@@ -32,16 +32,16 @@ module.exports = {
       const problem = checkHierarchy(interaction, member);
       if (problem) return interaction.reply({ content: problem, flags: MessageFlags.Ephemeral });
       if (!member.bannable) {
-        return interaction.reply({ content: '❌ Cannot softban this user.', flags: MessageFlags.Ephemeral });
+        return interaction.reply({ content: 'Cannot softban this user.', flags: MessageFlags.Ephemeral });
       }
     }
 
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     await user
-      .send(`👢 You were softbanned from ${interaction.guild.name} for: **${reason}**\nYour recent messages were deleted, but you can rejoin the server.`)
+      .send(`You were softbanned from ${interaction.guild.name} for: **${reason}**\nYour recent messages were deleted, but you can rejoin the server.`)
       .catch(() => {});
     await softban(interaction.guild, user, reason, deleteMessageSeconds);
     await recordModAction(interaction, { type: 'Softban', user, reason, duration: 'N/A' });
-    await interaction.editReply(`✅ Softbanned <@${user.id}>.`);
+    await interaction.editReply(`Softbanned <@${user.id}>.`);
   }
 };

@@ -19,14 +19,14 @@ module.exports = {
       const problem = checkHierarchy(interaction, member);
       if (problem) return interaction.reply({ content: problem, flags: MessageFlags.Ephemeral });
       if (!member.bannable) {
-        return interaction.reply({ content: '❌ Cannot ban this user.', flags: MessageFlags.Ephemeral });
+        return interaction.reply({ content: 'Cannot ban this user.', flags: MessageFlags.Ephemeral });
       }
     }
 
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-    await user.send(`🚫 You were banned from ${interaction.guild.name} for: **${reason}**`).catch(() => {});
+    await user.send(`You were banned from ${interaction.guild.name} for: **${reason}**`).catch(() => {});
     await interaction.guild.members.ban(user.id, { reason });
     await recordModAction(interaction, { type: 'Ban', user, reason });
-    await interaction.editReply(`✅ Banned <@${user.id}>.`);
+    await interaction.editReply(`Banned <@${user.id}>.`);
   }
 };

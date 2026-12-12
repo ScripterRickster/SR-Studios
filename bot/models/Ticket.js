@@ -1,0 +1,43 @@
+const mongoose = require('mongoose');
+
+const transcriptMessageSchema = new mongoose.Schema(
+  {
+    authorId: String,
+    authorName: String,
+    avatarUrl: String,
+    bot: Boolean,
+    content: String,
+    attachments: [{ _id: false, name: String, url: String }],
+    embeds: [
+      {
+        _id: false,
+        title: String,
+        description: String,
+        fields: [{ _id: false, name: String, value: String }],
+      },
+    ],
+    createdAt: Date,
+  },
+  { _id: false }
+);
+
+module.exports = mongoose.model(
+  'tickets',
+  new mongoose.Schema({
+    guildId: { type: String, required: true },
+    channelId: { type: String, required: true, unique: true },
+    channelName: String,
+    type: { type: String },
+    reason: String,
+    openerId: String,
+    openedAt: { type: Date, default: Date.now },
+    claimedById: String,
+    closedById: String,
+    closedAt: Date,
+    closeReason: String,
+    // Everyone who took part in the ticket. Only they can view its transcript.
+    participants: [{ _id: false, userId: String, name: String }],
+    // Only saved when the ticket is closed with a transcript
+    transcript: { type: [transcriptMessageSchema], default: undefined },
+  })
+);

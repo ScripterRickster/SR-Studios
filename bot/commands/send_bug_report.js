@@ -27,7 +27,7 @@ module.exports = {
 
     if (!reportChannel) {
       return interaction.reply({
-        content: '❌ Bug reports have not been set up yet. An admin needs to run `/config set_channel`.',
+        content: 'Bug reports have not been set up yet. An admin needs to run `/config set_channel`.',
         flags: MessageFlags.Ephemeral
       });
     }
@@ -39,7 +39,7 @@ module.exports = {
 
     await reportChannel.send({ embeds: [embed] });
     await interaction.reply({
-      content: '✅ Bug report sent to the developers.',
+      content: 'Bug report sent to the developers.',
       flags: MessageFlags.Ephemeral
     });
   }

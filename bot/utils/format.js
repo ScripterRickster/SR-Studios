@@ -5,4 +5,9 @@ module.exports = {
     return `${iso.slice(0, 10).replaceAll('-', '/')} | ${iso.slice(11, 16)} GMT`;
   },
   truncate: (text, max) => (text.length > max ? `${text.slice(0, max - 1)}…` : text),
+  escapeHtml: (text) =>
+    String(text).replace(
+      /[&<>"']/g,
+      (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]
+    ),
 };

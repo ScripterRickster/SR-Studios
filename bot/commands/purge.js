@@ -20,15 +20,15 @@ module.exports = {
       // `true` skips messages older than 14 days, which Discord can't bulk delete
       const deleted = await interaction.channel.bulkDelete(amount, true);
       await interaction.reply({
-        content: `✅ Deleted ${deleted.size} messages.${deleted.size < amount ? ' Messages older than 14 days were skipped.' : ''}`,
+        content: `Deleted ${deleted.size} messages.${deleted.size < amount ? ' Messages older than 14 days were skipped.' : ''}`,
         flags: MessageFlags.Ephemeral
       });
 
-      await sendLog(interaction.guild, 'moderationLogs', `🧹 <@${interaction.member.id}> purged ${deleted.size} messages in <#${interaction.channel.id}>`);
+      await sendLog(interaction.guild, 'moderationLogs', `<@${interaction.member.id}> purged ${deleted.size} messages in <#${interaction.channel.id}>`);
     } catch (err) {
       console.error(err);
       await interaction.reply({
-        content: '❌ Could not delete messages. Make sure I have the Manage Messages permission here.',
+        content: 'Could not delete messages. Make sure I have the Manage Messages permission here.',
         flags: MessageFlags.Ephemeral
       });
     }

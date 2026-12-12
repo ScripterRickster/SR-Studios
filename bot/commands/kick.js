@@ -15,18 +15,18 @@ module.exports = {
     const reason = interaction.options.getString('reason');
 
     if (!member) {
-      return interaction.reply({ content: '❌ That user is not in this server.', flags: MessageFlags.Ephemeral });
+      return interaction.reply({ content: 'That user is not in this server.', flags: MessageFlags.Ephemeral });
     }
     const problem = checkHierarchy(interaction, member);
     if (problem) return interaction.reply({ content: problem, flags: MessageFlags.Ephemeral });
     if (!member.kickable) {
-      return interaction.reply({ content: '❌ Cannot kick this user.', flags: MessageFlags.Ephemeral });
+      return interaction.reply({ content: 'Cannot kick this user.', flags: MessageFlags.Ephemeral });
     }
 
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-    await member.send(`🔨 You were kicked from ${interaction.guild.name} for: **${reason}**`).catch(() => {});
+    await member.send(`You were kicked from ${interaction.guild.name} for: **${reason}**`).catch(() => {});
     await member.kick(reason);
     await recordModAction(interaction, { type: 'Kick', user: member.user, reason });
-    await interaction.editReply(`✅ Kicked <@${member.id}>.`);
+    await interaction.editReply(`Kicked <@${member.id}>.`);
   }
 };

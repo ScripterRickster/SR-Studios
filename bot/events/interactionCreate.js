@@ -22,8 +22,11 @@ async function run(handler, interaction, client) {
 // Buttons and select menus, by custom ID
 const componentHandlers = {
   [tickets.PANEL_SELECT_ID]: tickets.showTicketModal,
+  [tickets.CLAIM_BUTTON_ID]: tickets.claimTicket,
   [tickets.CLOSE_BUTTON_ID]: tickets.confirmTicketClose,
-  [tickets.CONFIRM_CLOSE_ID]: (interaction) => tickets.closeTicket(interaction, interaction.channel),
+  [tickets.CLOSE_WITH_TRANSCRIPT_ID]: (interaction) =>
+    tickets.closeTicket(interaction, interaction.channel, { transcript: true }),
+  [tickets.CLOSE_WITHOUT_TRANSCRIPT_ID]: (interaction) => tickets.closeTicket(interaction, interaction.channel),
   // the old verification panel's button now starts the Roblox OAuth verification
   verifybutton: (interaction, client) => client.commands.get('verify').execute(interaction, client),
 };

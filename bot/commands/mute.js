@@ -23,17 +23,17 @@ module.exports = {
     const duration = interaction.options.getNumber('duration');
 
     if (!target) {
-      return interaction.reply({ content: '❌ That user is not in this server.', flags: MessageFlags.Ephemeral });
+      return interaction.reply({ content: 'That user is not in this server.', flags: MessageFlags.Ephemeral });
     }
     const problem = checkHierarchy(interaction, target);
     if (problem) return interaction.reply({ content: problem, flags: MessageFlags.Ephemeral });
     if (!target.moderatable) {
-      return interaction.reply({ content: '❌ Cannot mute this user.', flags: MessageFlags.Ephemeral });
+      return interaction.reply({ content: 'Cannot mute this user.', flags: MessageFlags.Ephemeral });
     }
 
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     await target.timeout(duration * 60_000, reason);
     await recordModAction(interaction, { type: 'Mute', user: target.user, reason, duration: `${duration} minutes` });
-    await interaction.editReply(`✅ Muted <@${target.id}> for ${duration} minutes.`);
+    await interaction.editReply(`Muted <@${target.id}> for ${duration} minutes.`);
   }
 };

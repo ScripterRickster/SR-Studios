@@ -16,10 +16,10 @@ module.exports = {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
     const ban = await interaction.guild.bans.fetch(user.id).catch(() => null);
-    if (!ban) return interaction.editReply('❌ That user is not banned.');
+    if (!ban) return interaction.editReply('That user is not banned.');
 
     await interaction.guild.members.unban(user.id, reason);
     await recordModAction(interaction, { type: 'Unban', user, reason });
-    await interaction.editReply(`✅ Unbanned <@${user.id}>.`);
+    await interaction.editReply(`Unbanned <@${user.id}>.`);
   }
 };

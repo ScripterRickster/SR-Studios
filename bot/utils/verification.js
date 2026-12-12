@@ -1,13 +1,17 @@
-const { EmbedBuilder, escapeMarkdown } = require('discord.js');
+const { EmbedBuilder, PermissionFlagsBits, escapeMarkdown } = require('discord.js');
 const { getGuildConfig } = require('./guildConfig');
 const { sendLog } = require('./logs');
 
-const REQUIRED_ENV = ['publicurl', 'botclientid', 'botclientsecret', 'robloxclientid', 'robloxclientsecret'];
+const DISCORD_LOGIN_ENV = ['publicurl', 'botclientid', 'botclientsecret'];
+const REQUIRED_ENV = [...DISCORD_LOGIN_ENV, 'robloxclientid', 'robloxclientsecret'];
 const ROBLOX_API_TIMEOUT_MS = 5000;
 
 const missingVerificationEnv = () => REQUIRED_ENV.filter((key) => !process.env[key]);
 
 const isVerificationConfigured = () => missingVerificationEnv().length === 0;
+
+// Signing in to the website with Discord (used for ticket transcripts)
+const isDiscordLoginConfigured = () => DISCORD_LOGIN_ENV.every((key) => process.env[key]);
 
 const getBaseUrl = () => process.env.publicurl?.replace(/\/+$/, '');
 
@@ -24,6 +28,21 @@ async function applyVerifiedRoles(member, link) {
     await member.roles.add(roles, `Verified as Roblox user ${link.robloxUsername} (${link.robloxId})`);
   }
   return roles;
+}
+
+// Bots can't change Discord usernames, so the member's server nickname is set instead. Returns whether it changed.
+async function applyRobloxNickname(member, link) {
+  if (member.displayName === link.robloxUsername) return false;
+  // the server owner and members above the bot can't be renamed
+  if (!member.manageable || !member.guild.members.me.permissions.has(PermissionFlagsBits.ManageNicknames)) return false;
+
+  try {
+    await member.setNickname(link.robloxUsername, 'Roblox verification');
+    return true;
+  } catch (err) {
+    console.error(`Failed to set the nickname of ${member.id} in ${member.guild.name}:`, err);
+    return false;
+  }
 }
 
 async function fetchJson(url) {
@@ -60,7 +79,7 @@ async function logVerification(member, link, addedRoles = []) {
 
   const embed = new EmbedBuilder()
     .setAuthor({ name: member.user.username, iconURL: member.user.displayAvatarURL() })
-    .setTitle('✅ Member Verified')
+    .setTitle('Member Verified')
     .setURL(profileUrl)
     .setThumbnail(roblox.headshotUrl ?? null)
     .addFields(
@@ -87,9 +106,10 @@ async function verifyInAllGuilds(client, link) {
 
     try {
       const addedRoles = await applyVerifiedRoles(member, link);
+      await applyRobloxNickname(member, link);
       await logVerification(member, link, addedRoles);
     } catch (err) {
-      console.error(`❌ Failed to verify ${link.discordId} in ${guild.name}:`, err);
+      console.error(`Failed to verify ${link.discordId} in ${guild.name}:`, err);
     }
   }
 }
@@ -97,9 +117,11 @@ async function verifyInAllGuilds(client, link) {
 module.exports = {
   missingVerificationEnv,
   isVerificationConfigured,
+  isDiscordLoginConfigured,
   getBaseUrl,
   robloxProfileUrl,
   applyVerifiedRoles,
+  applyRobloxNickname,
   logVerification,
   verifyInAllGuilds,
 };

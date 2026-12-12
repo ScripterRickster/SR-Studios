@@ -20,7 +20,7 @@ module.exports = {
 
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     await recordModAction(interaction, { type: 'Warn', user: target, reason });
-    await interaction.editReply(`✅ Warned <@${target.id}>.`);
-    await target.send(`⚠️ You have been warned in ${interaction.guild.name} for: **${reason}**`).catch(() => {});
+    await interaction.editReply(`Warned <@${target.id}>.`);
+    await target.send(`You have been warned in ${interaction.guild.name} for: **${reason}**`).catch(() => {});
   }
 };

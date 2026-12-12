@@ -17,7 +17,7 @@ module.exports = {
     if (message.content) {
       embeds.push(
         deletedEmbed()
-          .setTitle('🗑️ Message Deleted')
+          .setTitle('Message Deleted')
           .setDescription(`**User Profile:** <@${message.author.id}>\n**Channel:** <#${message.channelId}>\n**Content:** ${truncate(message.content, 3800)}`)
       );
     }
@@ -25,7 +25,7 @@ module.exports = {
     for (const attachment of message.attachments.values()) {
       embeds.push(
         deletedEmbed()
-          .setTitle('🖼️ Attachment Deleted')
+          .setTitle('Attachment Deleted')
           .setDescription(`**User Profile:** <@${message.author.id}>\n**Channel:** <#${message.channelId}>`)
           .setImage(attachment.proxyURL)
       );

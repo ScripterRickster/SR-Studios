@@ -33,12 +33,12 @@ module.exports = {
       await sendLog(interaction.guild, 'moderationLogs', { embeds: [logEmbed] });
 
       await interaction.reply({
-        content: `✅ Successfully sent the message to ${user}.`,
+        content: `Sent the message to ${user}.`,
         flags: MessageFlags.Ephemeral
       });
     } catch (err) {
       console.error(err);
-      await interaction.reply({ content: '❌ Failed to send the message.', flags: MessageFlags.Ephemeral });
+      await interaction.reply({ content: 'Failed to send the message.', flags: MessageFlags.Ephemeral });
     }
   }
 };

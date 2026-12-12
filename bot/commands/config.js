@@ -26,7 +26,7 @@ const handlers = {
       .join('\n');
 
     const embed = new EmbedBuilder()
-      .setTitle(`⚙️ ${interaction.guild.name} Configuration`)
+      .setTitle(`${interaction.guild.name} Configuration`)
       .addFields(
         { name: 'Channels', value: channelLines },
         {
@@ -55,26 +55,26 @@ const handlers = {
     const me = interaction.guild.members.me;
     const lines = [
       honeypot
-        ? `✅ ${channel} is now the honeypot channel. Members without Manage Messages who post there will be softbanned.`
-        : `✅ ${CHANNEL_TYPES[type]} will now be sent to ${channel}.`,
+        ? `${channel} is now the honeypot channel. Members without Manage Messages who post there will be softbanned.`
+        : `${CHANNEL_TYPES[type]} will now be sent to ${channel}.`,
     ];
 
     const needed = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks];
     if (honeypot) needed.push(PermissionFlagsBits.ReadMessageHistory);
     if (!channel.permissionsFor(me).has(needed)) {
       lines.push(
-        `⚠️ I'm missing the View Channel, Send Messages, Embed Links${honeypot ? ' or Read Message History' : ''} permission there.`
+        `I'm missing the View Channel, Send Messages, Embed Links${honeypot ? ' or Read Message History' : ''} permission there.`
       );
     } else if (honeypot) {
       try {
         await ensureHoneypotWarning(interaction.guild);
       } catch (err) {
-        console.error('❌ Failed to post the honeypot warning:', err);
-        lines.push("⚠️ I couldn't post the warning message there.");
+        console.error('Failed to post the honeypot warning:', err);
+        lines.push("I couldn't post the warning message there.");
       }
     }
     if (honeypot && !me.permissions.has(PermissionFlagsBits.BanMembers)) {
-      lines.push('⚠️ I need the Ban Members permission to softban people who post there.');
+      lines.push('I need the Ban Members permission to softban people who post there.');
     }
 
     await interaction.editReply(lines.join('\n'));
@@ -83,14 +83,14 @@ const handlers = {
   async clear_channel(interaction) {
     const type = interaction.options.getString('type');
     await updateGuildConfig(interaction.guild.id, { $unset: { [`channels.${type}`]: '' } });
-    await reply(interaction, `✅ ${CHANNEL_TYPES[type]} channel cleared.`);
+    await reply(interaction, `${CHANNEL_TYPES[type]} channel cleared.`);
   },
 
   async tickets(interaction) {
     const category = interaction.options.getChannel('category');
     const supportRole = interaction.options.getRole('support_role');
     if (!category && !supportRole) {
-      return reply(interaction, '❌ Provide a category, a support role, or both.');
+      return reply(interaction, 'Provide a category, a support role, or both.');
     }
 
     const update = {};
@@ -100,7 +100,7 @@ const handlers = {
 
     await reply(
       interaction,
-      '✅ Ticket settings updated.' +
+      'Ticket settings updated.' +
         (category ? `\n**Category:** ${category}` : '') +
         (supportRole ? `\n**Support Role:** ${supportRole}` : '')
     );
@@ -110,16 +110,16 @@ const handlers = {
     const channel = interaction.options.getChannel('channel');
     const { ticketTypes } = await getGuildConfig(interaction.guild.id);
     if (!ticketTypes.length) {
-      return reply(interaction, '❌ Add at least one ticket type first with `/config ticket_types add`.');
+      return reply(interaction, 'Add at least one ticket type first with `/config ticket_types add`.');
     }
     const needed = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks];
     if (!channel.permissionsFor(interaction.guild.members.me).has(needed)) {
-      return reply(interaction, `❌ I need the View Channel, Send Messages and Embed Links permissions in ${channel}.`);
+      return reply(interaction, `I need the View Channel, Send Messages and Embed Links permissions in ${channel}.`);
     }
 
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     await postTicketPanel(interaction.guild, channel);
-    await interaction.editReply(`✅ Posted the ticket panel in ${channel}.`);
+    await interaction.editReply(`Posted the ticket panel in ${channel}.`);
   },
 
   ticket_types: {
@@ -127,28 +127,28 @@ const handlers = {
       const name = interaction.options.getString('name').trim();
       const description = interaction.options.getString('description')?.trim() || undefined;
       const { ticketTypes } = await getGuildConfig(interaction.guild.id);
-      if (!name) return reply(interaction, '❌ The name cannot be empty.');
+      if (!name) return reply(interaction, 'The name cannot be empty.');
       if (ticketTypes.some((type) => type.name.toLowerCase() === name.toLowerCase())) {
-        return reply(interaction, `❌ The ticket type \`${name}\` already exists.`);
+        return reply(interaction, `The ticket type \`${name}\` already exists.`);
       }
       if (ticketTypes.length >= MAX_TICKET_TYPES) {
-        return reply(interaction, `❌ You can have at most ${MAX_TICKET_TYPES} ticket types.`);
+        return reply(interaction, `You can have at most ${MAX_TICKET_TYPES} ticket types.`);
       }
 
       await updateGuildConfig(interaction.guild.id, { $push: { ticketTypes: { name, description } } });
       await refreshTicketPanel(interaction.guild);
-      await reply(interaction, `✅ Added the ticket type \`${name}\`.`);
+      await reply(interaction, `Added the ticket type \`${name}\`.`);
     },
 
     async remove(interaction) {
       const name = interaction.options.getString('name');
       const { ticketTypes } = await getGuildConfig(interaction.guild.id);
       const type = ticketTypes.find((existing) => existing.name.toLowerCase() === name.toLowerCase());
-      if (!type) return reply(interaction, `❌ There is no ticket type called \`${name}\`.`);
+      if (!type) return reply(interaction, `There is no ticket type called \`${name}\`.`);
 
       await updateGuildConfig(interaction.guild.id, { $pull: { ticketTypes: { name: type.name } } });
       await refreshTicketPanel(interaction.guild);
-      await reply(interaction, `✅ Removed the ticket type \`${type.name}\`.`);
+      await reply(interaction, `Removed the ticket type \`${type.name}\`.`);
     },
   },
 
@@ -156,20 +156,20 @@ const handlers = {
     async add(interaction) {
       const role = interaction.options.getRole('role');
       if (role.managed || role.id === interaction.guild.id) {
-        return reply(interaction, "❌ That role can't be given to members.");
+        return reply(interaction, "That role can't be given to members.");
       }
       if (!role.editable) {
-        return reply(interaction, `❌ I can't give out ${role}. Make sure I have Manage Roles and my highest role is above it.`);
+        return reply(interaction, `I can't give out ${role}. Make sure I have Manage Roles and my highest role is above it.`);
       }
 
       await updateGuildConfig(interaction.guild.id, { $addToSet: { verifiedRoleIds: role.id } });
-      await reply(interaction, `✅ Verified members will now get ${role}.`);
+      await reply(interaction, `Verified members will now get ${role}.`);
     },
 
     async remove(interaction) {
       const role = interaction.options.getRole('role');
       await updateGuildConfig(interaction.guild.id, { $pull: { verifiedRoleIds: role.id } });
-      await reply(interaction, `✅ Verified members will no longer get ${role}.`);
+      await reply(interaction, `Verified members will no longer get ${role}.`);
     },
   },
 };
