@@ -1,7 +1,8 @@
-require('dotenv').config({ quiet: true });
+const path = require('path');
+// .env lives in the repo root, next to package.json
+require('dotenv').config({ path: path.join(__dirname, '..', '.env'), quiet: true });
 const { Client, Collection, Events, GatewayIntentBits, REST, Routes } = require('discord.js');
 const fs = require('fs');
-const path = require('path');
 const mongoose = require('mongoose');
 const startWebServer = require('./web/server');
 

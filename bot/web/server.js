@@ -4,7 +4,7 @@ const { ApplicationCommandOptionType } = require("discord.js");
 const createVerificationRouter = require("./verification");
 const { isVerificationConfigured, missingVerificationEnv } = require("../utils/verification");
 
-const WEBSITE_DIR = path.join(__dirname, "..", "website");
+const WEBSITE_DIR = path.join(__dirname, "..", "..", "website");
 
 // e.g. ["set_channel", "verified_roles add"] for the website's command list
 function subcommandNames(options = []) {
