@@ -24,7 +24,7 @@ const flows = new Map();
 function sendPage(res, status, title, message) {
   const actions =
     status < 400
-      ? '<a class="button" href="https://discord.com/app">Open Discord</a>'
+      ? '<a class="button" href="https://discord.com/app" target="_blank" rel="noopener">Open Discord</a>'
       : '<a class="button" href="/verify">Try again</a>';
   sendSitePage(res, status, { title, message, actions });
 }

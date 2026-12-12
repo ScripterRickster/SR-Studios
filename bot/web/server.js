@@ -1,6 +1,5 @@
 const express = require("express");
 const path = require("path");
-const { ApplicationCommandOptionType } = require("discord.js");
 const createVerificationRouter = require("./verification");
 const createTranscriptRouter = require("./transcripts");
 const {
@@ -10,17 +9,6 @@ const {
 } = require("../utils/verification");
 
 const WEBSITE_DIR = path.join(__dirname, "..", "..", "website");
-
-// e.g. ["set_channel", "verified_roles add"] for the website's command list
-function subcommandNames(options = []) {
-  return options.flatMap((option) => {
-    if (option.type === ApplicationCommandOptionType.Subcommand) return [option.name];
-    if (option.type === ApplicationCommandOptionType.SubcommandGroup) {
-      return option.options.map((sub) => `${option.name} ${sub.name}`);
-    }
-    return [];
-  });
-}
 
 function startWebServer(client) {
   const server = express();
@@ -33,27 +21,12 @@ function startWebServer(client) {
     res.send("Web Server Is Running");
   });
 
-  // Live data for the website
+  // Live Discord member count for the website
   server.get("/api/status", (req, res) => {
     res.json({
       online: client.isReady(),
-      ping: client.isReady() ? Math.round(client.ws.ping) : null,
       members: client.guilds.cache.reduce((total, guild) => total + guild.memberCount, 0),
-      verification: isVerificationConfigured(),
     });
-  });
-
-  server.get("/api/commands", (req, res) => {
-    const commands = client.commands
-      .map(({ data }) => data.toJSON())
-      // staff commands (ones with default member permissions) stay private
-      .filter((json) => json.default_member_permissions == null)
-      .map((json) => ({
-        name: json.name,
-        description: json.description,
-        subcommands: subcommandNames(json.options),
-      }));
-    res.json(commands.sort((a, b) => a.name.localeCompare(b.name)));
   });
 
   // Discord <-> Roblox OAuth verification
