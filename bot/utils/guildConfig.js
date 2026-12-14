@@ -6,7 +6,6 @@ const CHANNEL_TYPES = {
   moderationLogs: 'Moderation Logs',
   verificationLogs: 'Verification Logs',
   ticketLogs: 'Ticket Logs',
-  bugReports: 'Bug Reports',
   honeypot: 'Honeypot',
 };
 
