@@ -2,13 +2,23 @@ const express = require('express');
 const Ticket = require('../models/Ticket');
 const { getBaseUrl } = require('../utils/verification');
 const { renderTranscript, transcriptFileName } = require('../utils/transcripts');
-const { randomToken, readCookie, discordAuthorizeUrl, fetchDiscordUser, sendPage } = require('./common');
+const {
+  DISCORD_CALLBACK_PATH,
+  randomToken,
+  readCookie,
+  discordAuthorizeUrl,
+  fetchDiscordUser,
+  sendPage,
+} = require('./common');
 
 const SESSION_COOKIE = 'sr_session';
 const LOGIN_COOKIE = 'sr_login';
 const SESSION_TTL = 24 * 60 * 60 * 1000;
 const LOGIN_TTL = 10 * 60 * 1000;
 const TRANSCRIPT_ID = /^[a-f0-9]{24}$/;
+// Transcript sign-ins come back to the same Discord callback as verification, so their state is tagged to tell them apart
+const LOGIN_STATE_PREFIX = 'transcript-';
+const PAGE_HEADERS = { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex' };
 
 // Website sign-ins keyed by a random ID kept in an HttpOnly cookie. Everyone is signed out when the bot restarts.
 const sessions = new Map();
@@ -18,34 +28,40 @@ function getSession(req) {
   return session && session.expiresAt > Date.now() ? session : null;
 }
 
+// Returns the /transcripts router, and `signInCallback` for transcript sign-ins coming back to DISCORD_CALLBACK_PATH.
 module.exports = function createTranscriptRouter() {
   const router = express.Router();
-  const redirectUri = `${getBaseUrl()}/transcripts/callback`;
   const cookieOptions = {
     httpOnly: true,
     secure: getBaseUrl().startsWith('https://'),
     sameSite: 'lax',
     path: '/transcripts',
   };
+  // Only needs to reach the Discord callback
+  const loginCookieOptions = { ...cookieOptions, path: DISCORD_CALLBACK_PATH };
   const sendError = (res, status, title, message) =>
     sendPage(res, status, { title, message, actions: '' });
 
   router.use((req, res, next) => {
-    res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex' });
+    res.set(PAGE_HEADERS);
     next();
   });
 
   // Sign in with Discord, then return to the transcript. The state is bound to this browser with a cookie.
   router.get('/login', (req, res) => {
     const transcriptId = TRANSCRIPT_ID.test(req.query.transcript) ? req.query.transcript : '';
-    const state = randomToken();
-    res.cookie(LOGIN_COOKIE, `${state}.${transcriptId}`, { ...cookieOptions, maxAge: LOGIN_TTL });
-    res.redirect(discordAuthorizeUrl(redirectUri, state));
+    const state = `${LOGIN_STATE_PREFIX}${randomToken()}`;
+    res.cookie(LOGIN_COOKIE, `${state}.${transcriptId}`, { ...loginCookieOptions, maxAge: LOGIN_TTL });
+    res.redirect(discordAuthorizeUrl(state));
   });
 
-  router.get('/callback', async (req, res) => {
+  // Sign-ins that didn't start at /transcripts/login are passed on to verification.
+  const signInCallback = async (req, res, next) => {
+    if (typeof req.query.state !== 'string' || !req.query.state.startsWith(LOGIN_STATE_PREFIX)) return next();
+    res.set(PAGE_HEADERS);
+
     const [state, transcriptId] = readCookie(req, LOGIN_COOKIE)?.split('.') ?? [];
-    res.clearCookie(LOGIN_COOKIE, cookieOptions);
+    res.clearCookie(LOGIN_COOKIE, loginCookieOptions);
     if (!state || req.query.state !== state) {
       return sendError(res, 400, 'Sign-in Expired', 'This sign-in is invalid or has expired. Please open the transcript link again.');
     }
@@ -54,7 +70,7 @@ module.exports = function createTranscriptRouter() {
     }
 
     try {
-      const user = await fetchDiscordUser(req.query.code, redirectUri);
+      const user = await fetchDiscordUser(req.query.code);
       const now = Date.now();
       for (const [id, session] of sessions) {
         if (session.expiresAt < now) sessions.delete(id);
@@ -67,7 +83,7 @@ module.exports = function createTranscriptRouter() {
       console.error('Discord sign-in error:', err);
       sendError(res, 502, 'Sign-in Failed', 'Something went wrong while signing in with Discord. Please try again.');
     }
-  });
+  };
 
   router.post('/logout', (req, res) => {
     sessions.delete(readCookie(req, SESSION_COOKIE));
@@ -115,5 +131,5 @@ module.exports = function createTranscriptRouter() {
     withTranscript((res, ticket) => res.attachment(transcriptFileName(ticket)).send(renderTranscript(ticket)))
   );
 
-  return router;
+  return { router, signInCallback };
 };

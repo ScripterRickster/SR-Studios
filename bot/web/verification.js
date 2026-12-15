@@ -46,7 +46,6 @@ function endFlow(res, sessionId) {
 
 module.exports = function createVerificationRouter(client) {
   const router = express.Router();
-  const discordRedirectUri = `${getBaseUrl()}/verify/discord/callback`;
   const robloxRedirectUri = `${getBaseUrl()}/verify/roblox/callback`;
   const secureCookie = getBaseUrl().startsWith('https://');
 
@@ -76,7 +75,7 @@ module.exports = function createVerificationRouter(client) {
       path: '/verify',
     });
 
-    res.redirect(discordAuthorizeUrl(discordRedirectUri, state));
+    res.redirect(discordAuthorizeUrl(state));
   });
 
   // Step 2: back from Discord, now sign in with Roblox.
@@ -89,7 +88,7 @@ module.exports = function createVerificationRouter(client) {
     }
 
     try {
-      const discordUser = await fetchDiscordUser(req.query.code, discordRedirectUri);
+      const discordUser = await fetchDiscordUser(req.query.code);
 
       const { flow } = session;
       flow.discordId = discordUser.id;

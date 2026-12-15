@@ -2,6 +2,7 @@ const express = require("express");
 const path = require("path");
 const createVerificationRouter = require("./verification");
 const createTranscriptRouter = require("./transcripts");
+const { DISCORD_CALLBACK_PATH } = require("./common");
 const {
   isVerificationConfigured,
   isDiscordLoginConfigured,
@@ -29,18 +30,21 @@ function startWebServer(client) {
     });
   });
 
+  // Ticket transcripts, which need a Discord sign-in to view
+  if (isDiscordLoginConfigured()) {
+    const transcripts = createTranscriptRouter();
+    // Transcript sign-ins come back to verification's Discord callback, so they're picked out before verification
+    server.get(DISCORD_CALLBACK_PATH, transcripts.signInCallback);
+    server.use("/transcripts", transcripts.router);
+  } else {
+    console.warn("Ticket transcripts can't be viewed on the website until publicurl, botclientid and botclientsecret are set.");
+  }
+
   // Discord <-> Roblox OAuth verification
   if (isVerificationConfigured()) {
     server.use("/verify", createVerificationRouter(client));
   } else {
     console.warn(`Roblox verification is disabled. Missing environment variables: ${missingVerificationEnv().join(", ")}`);
-  }
-
-  // Ticket transcripts, which need a Discord sign-in to view
-  if (isDiscordLoginConfigured()) {
-    server.use("/transcripts", createTranscriptRouter());
-  } else {
-    console.warn("Ticket transcripts can't be viewed on the website until publicurl, botclientid and botclientsecret are set.");
   }
 
   const PORT = process.env.PORT || 3000;
