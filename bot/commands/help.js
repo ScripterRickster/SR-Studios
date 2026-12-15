@@ -42,7 +42,9 @@ module.exports = {
     if (isVerificationConfigured()) {
       fields.push({
         name: 'Verification',
-        value: 'Use **/verify** to link your Roblox account. Your verified roles and nickname are updated automatically.',
+        value:
+          'Use **/verify** to link your Roblox account. Your verified roles and nickname are updated automatically. ' +
+          'Run it again any time to re-verify or link a different account.',
       });
     }
 

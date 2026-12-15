@@ -39,7 +39,8 @@ const handlers = {
             `**Types:** ${config.ticketTypes.map((type) => `\`${type.name}\``).join(', ') || 'None'}\n` +
             `**Transcripts Kept:** ${pluralize(config.transcriptRetentionDays, 'day')}`,
         },
-        { name: 'Verified Roles', value: config.verifiedRoleIds.map((id) => `<@&${id}>`).join(', ') || 'None' }
+        { name: 'Verified Roles', value: config.verifiedRoleIds.map((id) => `<@&${id}>`).join(', ') || 'None' },
+        { name: 'Unverified Role', value: config.unverifiedRoleId ? `<@&${config.unverifiedRoleId}>` : 'None' }
       )
       .setColor('#00b0f4');
 
@@ -166,6 +167,10 @@ const handlers = {
       if (!role.editable) {
         return reply(interaction, `I can't give out ${role}. Make sure I have Manage Roles and my highest role is above it.`);
       }
+      const { unverifiedRoleId } = await getGuildConfig(interaction.guild.id);
+      if (role.id === unverifiedRoleId) {
+        return reply(interaction, `${role} is the unverified role, so it can't also be a verified role.`);
+      }
 
       await updateGuildConfig(interaction.guild.id, { $addToSet: { verifiedRoleIds: role.id } });
       await reply(interaction, `Verified members will now get ${role}.`);
@@ -176,6 +181,27 @@ const handlers = {
       await updateGuildConfig(interaction.guild.id, { $pull: { verifiedRoleIds: role.id } });
       await reply(interaction, `Verified members will no longer get ${role}.`);
     },
+  },
+
+  async unverified_role(interaction) {
+    const role = interaction.options.getRole('role');
+    if (!role) {
+      await updateGuildConfig(interaction.guild.id, { $unset: { unverifiedRoleId: '' } });
+      return reply(interaction, 'There is no longer an unverified role.');
+    }
+    if (role.managed || role.id === interaction.guild.id) {
+      return reply(interaction, "That role can't be given to members.");
+    }
+    if (!role.editable) {
+      return reply(interaction, `I can't give out ${role}. Make sure I have Manage Roles and my highest role is above it.`);
+    }
+    const { verifiedRoleIds } = await getGuildConfig(interaction.guild.id);
+    if (verifiedRoleIds.includes(role.id)) {
+      return reply(interaction, `${role} is a verified role. Remove it with \`/config verified_roles remove\` first.`);
+    }
+
+    await updateGuildConfig(interaction.guild.id, { $set: { unverifiedRoleId: role.id } });
+    await reply(interaction, `${role} is now the unverified role. Verifying takes it away and \`/force_unlink\` gives it back.`);
   },
 };
 
@@ -287,6 +313,12 @@ module.exports = {
             .setDescription('Stop giving a role on verification.')
             .addRoleOption((opt) => opt.setName('role').setDescription('Role to stop giving').setRequired(true))
         )
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName('unverified_role')
+        .setDescription('Set the role members have until they verify. Leave the role out to stop using one.')
+        .addRoleOption((opt) => opt.setName('role').setDescription("Role for members who haven't verified"))
     ),
 
   async autocomplete(interaction) {

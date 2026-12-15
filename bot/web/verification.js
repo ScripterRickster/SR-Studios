@@ -66,7 +66,8 @@ module.exports = function createVerificationRouter(client) {
 
     const sessionId = randomToken();
     const state = randomToken();
-    flows.set(sessionId, { state, expiresAt: now + FLOW_TTL });
+    // ?relink=1 comes from /verify for members who are already linked
+    flows.set(sessionId, { state, expiresAt: now + FLOW_TTL, chooseAccount: req.query.relink === '1' });
     res.cookie(COOKIE, sessionId, {
       httpOnly: true,
       secure: secureCookie,
@@ -104,6 +105,8 @@ module.exports = function createVerificationRouter(client) {
         code_challenge: crypto.createHash('sha256').update(flow.codeVerifier).digest('base64url'),
         code_challenge_method: 'S256',
       });
+      // Otherwise Roblox goes straight on with whichever account is signed in, so a different one couldn't be linked
+      if (flow.chooseAccount) params.set('prompt', 'select_account');
       res.redirect(`${ROBLOX_OAUTH}/authorize?${params}`);
     } catch (err) {
       console.error('Discord OAuth error:', err);
@@ -132,6 +135,7 @@ module.exports = function createVerificationRouter(client) {
       const robloxUser = await getWithToken(`${ROBLOX_OAUTH}/userinfo`, token.access_token);
       if (!robloxUser.sub) throw new Error('Roblox userinfo response is missing "sub"');
 
+      const previous = await RobloxLink.findOne({ discordId: session.flow.discordId }).lean();
       const link = await RobloxLink.findOneAndUpdate(
         { discordId: session.flow.discordId },
         {
@@ -143,7 +147,7 @@ module.exports = function createVerificationRouter(client) {
         { new: true, upsert: true }
       ).lean();
 
-      await verifyInAllGuilds(client, link);
+      await verifyInAllGuilds(client, link, previous);
       sendPage(
         res,
         200,
