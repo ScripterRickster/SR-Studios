@@ -72,8 +72,9 @@ function renderMessage(message) {
 }
 
 // A standalone HTML page, used on the website and as the downloadable copy. The website version passes
-// `downloadUrl` to add a toolbar showing how long the transcript stays online.
-function renderTranscript(ticket, { downloadUrl } = {}) {
+// `downloadUrl` to add a toolbar showing how long the transcript stays online. Downloads pass `downloadedBy`
+// (the Discord user ID) and `downloadedAt`, which go into the page's metadata so shared copies can be traced.
+function renderTranscript(ticket, { downloadUrl, downloadedBy, downloadedAt } = {}) {
   const names = new Map(ticket.participants.map(({ userId, name }) => [userId, name]));
   const nameOf = (userId) => escapeHtml(names.get(userId) ?? userId ?? 'Unknown');
   const details = [
@@ -95,13 +96,17 @@ function renderTranscript(ticket, { downloadUrl } = {}) {
       : '';
     toolbar = `<div class="toolbar"><p>${expiry}Download a copy to keep it.</p><a class="download" href="${escapeHtml(downloadUrl)}">Download</a></div>`;
   }
+  const exportMeta = downloadedBy
+    ? `\n<meta name="export-id" content="${escapeHtml(downloadedBy)}">` +
+      `\n<meta name="export-time" content="${new Date(downloadedAt).toISOString()}">`
+    : '';
 
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="robots" content="noindex">
+<meta name="robots" content="noindex">${exportMeta}
 <title>Transcript: #${escapeHtml(ticket.channelName)} | SR Studios</title>
 <style>
   :root { color-scheme: dark; }

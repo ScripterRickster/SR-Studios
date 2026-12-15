@@ -91,7 +91,7 @@ module.exports = function createTranscriptRouter() {
     res.redirect(303, '/');
   });
 
-  // Calls `respond` with the transcript if the signed-in user can see it, otherwise asks them to sign in or shows an error.
+  // Calls `respond` with the transcript and session if the signed-in user can see it, otherwise asks them to sign in or shows an error.
   const withTranscript = (respond) => async (req, res) => {
     const { id } = req.params;
     if (!TRANSCRIPT_ID.test(id)) return sendError(res, 404, 'Transcript Not Found', "This transcript doesn't exist.");
@@ -112,7 +112,7 @@ module.exports = function createTranscriptRouter() {
             '<form method="post" action="/transcripts/logout"><button class="button" type="submit">Sign out</button></form>',
         });
       }
-      respond(res, ticket);
+      respond(res, ticket, session);
     } catch (err) {
       console.error('Transcript error:', err);
       sendError(res, 500, 'Something Went Wrong', "The transcript couldn't be loaded. Please try again later.");
@@ -128,7 +128,11 @@ module.exports = function createTranscriptRouter() {
 
   router.get(
     '/:id/download',
-    withTranscript((res, ticket) => res.attachment(transcriptFileName(ticket)).send(renderTranscript(ticket)))
+    withTranscript((res, ticket, session) =>
+      res
+        .attachment(transcriptFileName(ticket))
+        .send(renderTranscript(ticket, { downloadedBy: session.userId, downloadedAt: new Date() }))
+    )
   );
 
   return { router, signInCallback };
