@@ -1,7 +1,12 @@
 const crypto = require('node:crypto');
 const { escapeHtml } = require('../utils/format');
+const { getBaseUrl } = require('../utils/verification');
 
 const DISCORD_API = 'https://discord.com/api/v10';
+// Discord only sends people back to redirect URLs registered for the app, so every Discord sign-in on the website
+// (Roblox verification and ticket transcripts) comes back to this one URL. It's the only one that needs registering.
+const DISCORD_CALLBACK_PATH = '/verify/discord/callback';
+const discordRedirectUri = () => `${getBaseUrl()}${DISCORD_CALLBACK_PATH}`;
 
 const randomToken = () => crypto.randomBytes(32).toString('base64url');
 
@@ -33,11 +38,11 @@ async function getWithToken(url, accessToken) {
   return res.json();
 }
 
-function discordAuthorizeUrl(redirectUri, state) {
+function discordAuthorizeUrl(state) {
   const params = new URLSearchParams({
     client_id: process.env.botclientid,
     response_type: 'code',
-    redirect_uri: redirectUri,
+    redirect_uri: discordRedirectUri(),
     scope: 'identify',
     state,
     prompt: 'none',
@@ -46,13 +51,13 @@ function discordAuthorizeUrl(redirectUri, state) {
 }
 
 // Finishes a Discord sign-in: trades the OAuth code for the signed-in user's profile.
-async function fetchDiscordUser(code, redirectUri) {
+async function fetchDiscordUser(code) {
   const token = await postForm(`${DISCORD_API}/oauth2/token`, {
     client_id: process.env.botclientid,
     client_secret: process.env.botclientsecret,
     grant_type: 'authorization_code',
     code,
-    redirect_uri: redirectUri,
+    redirect_uri: discordRedirectUri(),
   });
   return getWithToken(`${DISCORD_API}/users/@me`, token.access_token);
 }
@@ -101,4 +106,13 @@ function sendPage(res, status, { title, message, actions }) {
 </html>`);
 }
 
-module.exports = { randomToken, readCookie, postForm, getWithToken, discordAuthorizeUrl, fetchDiscordUser, sendPage };
+module.exports = {
+  DISCORD_CALLBACK_PATH,
+  randomToken,
+  readCookie,
+  postForm,
+  getWithToken,
+  discordAuthorizeUrl,
+  fetchDiscordUser,
+  sendPage,
+};

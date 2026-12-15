@@ -474,6 +474,11 @@ button.button {
   color: #6fe0a3;
 }
 
+.badge-beta {
+  background: rgba(240, 162, 124, 0.18);
+  color: var(--peach-light);
+}
+
 /* ---------- community ---------- */
 
 .community-card {
