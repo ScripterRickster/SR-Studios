@@ -33,11 +33,12 @@ module.exports = {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
     const link = await RobloxLink.findOne({ discordId: interaction.user.id }).lean();
+    // Linked members can go through it again to refresh their link or pick a different Roblox account
     const buttons = new ActionRowBuilder().addComponents(
       new ButtonBuilder()
         .setStyle(ButtonStyle.Link)
-        .setLabel(link ? 'Link a different Roblox account' : 'Verify with Roblox')
-        .setURL(`${getBaseUrl()}/verify`)
+        .setLabel(link ? 'Re-verify or link a different account' : 'Verify with Roblox')
+        .setURL(`${getBaseUrl()}/verify${link ? '?relink=1' : ''}`)
     );
 
     if (!link) {
@@ -59,7 +60,7 @@ module.exports = {
     await interaction.editReply({
       content: `You are linked to **[${link.robloxUsername}](<${robloxProfileUrl(link.robloxId)}>)**.${
         updated.length ? ` Your ${updated.join(' and ')} ${updated.length > 1 || addedRoles.length ? 'have' : 'has'} been updated.` : ''
-      }`,
+      }\nTo re-verify or link a different Roblox account, use the button below.`,
       components: [buttons],
     });
   },
