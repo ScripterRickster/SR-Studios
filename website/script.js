@@ -116,44 +116,57 @@ function buildCogLayer(cogs) {
   return layer;
 }
 
-// Particles float about the top of the page, linked by faint lines when they're close and to the mouse pointer,
-// and every so often gather into the logo before scattering again. Scrolling down gathers them onto the cogs.
+// Particles float about the top of the page, linked by faint lines when they're close and to the mouse pointer.
+// Every so often, particles around a random spot on the screen link up into the logo's outline piece by piece, then
+// drift apart again. Scrolling down gathers them all onto the cogs.
 const PARTICLE_COLORS = [[110, 160, 255], [110, 160, 255], [240, 162, 124]]; // light blue twice as often as peach
-const PARTICLE_AREA = 9000; // px² of screen per floating particle; the rest only show up in the shapes
+const PARTICLE_AREA = 9000; // px² of screen per floating particle; the rest only show up in the logo and on the cogs
 const PARTICLE_GATHER = 0.8; // screen heights of scrolling it takes for the particles to reach the cogs
 const POINTER_REACH = 180; // px
-const LOGO_TIMES = { first: 3500, assemble: 1800, hold: 3200, scatter: 1800, restMin: 9000, restMax: 16000 }; // ms
+// ms: when the first logo forms, how spread out the times its particles set off and let go are, how long it holds
+// in between, and the wait before the next one
+const LOGO_TIMES = { first: 3000, gather: 1600, hold: 3000, scatter: 1600, restMin: 7000, restMax: 13000 };
 
-// Spreads `count` points (in a 0 to 1 box) over the logo's coloured parts, each with its colour, and returns them
-// with the gap between neighbouring points
-async function sampleLogo(count) {
-  const image = document.querySelector('.hero-logo');
-  if (!image) return null;
-  await image.decode();
-  const canvas = document.createElement('canvas');
-  const context = canvas.getContext('2d', { willReadFrequently: true });
-  for (let size = 12; size <= 64; size++) {
-    canvas.width = canvas.height = size;
-    context.imageSmoothingQuality = 'high';
-    context.drawImage(image, 0, 0, size, size);
-    const { data } = context.getImageData(0, 0, size, size);
-    const cells = [];
-    for (let i = 0; i < data.length; i += 4) {
-      // skips the black outlines and the see-through parts
-      if (data[i + 3] < 160 || data[i] + data[i + 1] + data[i + 2] < 200) continue;
-      const cell = i / 4;
-      cells.push({
-        x: ((cell % size) + 0.5) / size,
-        y: (Math.floor(cell / size) + 0.5) / size,
-        color: [data[i], data[i + 1], data[i + 2]],
-      });
-    }
-    if (cells.length >= count) {
-      return { gap: 1 / size, points: Array.from({ length: count }, (_, i) => cells[Math.floor((i * cells.length) / count)]) };
-    }
-  }
-  return null;
-}
+// The logo's outline, traced from images/Main_Logo.png, in a 0 to 1 box. Each part is drawn in its colour.
+const LOGO_OUTLINE = [
+  {
+    color: [238, 241, 248], // its outer edge
+    points: [
+      [0.471, 0], [0.551, 0.002], [0.633, 0.018], [0.699, 0.041], [0.783, 0.088], [0.852, 0.145], [0.9, 0.201],
+      [0.936, 0.256], [0.977, 0.352], [0.998, 0.471], [0.994, 0.566], [0.969, 0.67], [0.926, 0.758], [0.949, 0.758],
+      [0.949, 0.768], [0.926, 0.791], [0.916, 0.814], [0.986, 0.85], [0.992, 0.863], [0.941, 0.881], [0.871, 0.92],
+      [0.779, 0.998], [0.75, 0.996], [0.736, 0.939], [0.67, 0.969], [0.592, 0.99], [0.471, 0.998], [0.352, 0.977],
+      [0.262, 0.938], [0.244, 0.998], [0.217, 0.998], [0.131, 0.924], [0.055, 0.881], [0.006, 0.863], [0.01, 0.85],
+      [0.082, 0.814], [0.047, 0.768], [0.049, 0.756], [0.072, 0.758], [0.021, 0.646], [0, 0.527], [0.002, 0.447],
+      [0.012, 0.389], [0.029, 0.328], [0.062, 0.256], [0.098, 0.201], [0.145, 0.146], [0.232, 0.076], [0.352, 0.021]
+    ],
+  },
+  {
+    color: [240, 162, 124], // the S
+    points: [
+      [0.27, 0.156], [0.396, 0.158], [0.418, 0.168], [0.436, 0.186], [0.445, 0.207], [0.447, 0.344], [0.373, 0.344],
+      [0.373, 0.236], [0.367, 0.23], [0.285, 0.234], [0.285, 0.336], [0.295, 0.359], [0.318, 0.381], [0.406, 0.432],
+      [0.432, 0.461], [0.445, 0.498], [0.447, 0.639], [0.43, 0.678], [0.4, 0.697], [0.266, 0.699], [0.238, 0.688],
+      [0.219, 0.666], [0.211, 0.645], [0.209, 0.512], [0.285, 0.512], [0.287, 0.625], [0.365, 0.627], [0.373, 0.621],
+      [0.373, 0.523], [0.365, 0.504], [0.342, 0.48], [0.248, 0.424], [0.223, 0.391], [0.213, 0.361], [0.213, 0.205],
+      [0.232, 0.174]
+    ],
+  },
+  {
+    color: [110, 160, 255], // the R
+    points: [
+      [0.553, 0.156], [0.73, 0.156], [0.764, 0.17], [0.785, 0.199], [0.791, 0.227], [0.787, 0.367], [0.771, 0.404],
+      [0.754, 0.42], [0.729, 0.428], [0.756, 0.438], [0.77, 0.449], [0.787, 0.488], [0.791, 0.701], [0.715, 0.701],
+      [0.715, 0.504], [0.697, 0.473], [0.67, 0.465], [0.627, 0.469], [0.627, 0.701], [0.553, 0.701]
+    ],
+  },
+  {
+    color: [110, 160, 255], // the hole in the R
+    points: [
+      [0.629, 0.232], [0.713, 0.234], [0.713, 0.352], [0.707, 0.371], [0.686, 0.387], [0.629, 0.389]
+    ],
+  },
+];
 
 const smooth = (t) => t * t * (3 - 2 * t);
 
@@ -171,25 +184,18 @@ function startBackground() {
   const layer = buildCogLayer(cogs);
   const cluster = layer.firstElementChild;
   const cogElements = layer.querySelectorAll('.cog');
+  const cogShapes = cogs.map((cog) => new Path2D(cogPath(cog.teeth)));
   const canvas = document.createElement('canvas');
   canvas.className = 'particles';
   canvas.setAttribute('aria-hidden', 'true');
   document.body.prepend(layer, canvas);
   const context = canvas.getContext('2d');
 
-  // Every particle has a place on the cogs. `loops` are the runs of places joined up around an outline.
-  const places = [];
-  const loops = [];
-  cogs.forEach((cog, index) => {
-    for (const outline of cogOutlines(cog.teeth)) {
-      loops.push([places.length, outline.length]);
-      for (const [x, y] of outline) places.push({ cog: index, x, y });
-    }
-  });
+  // Every particle has a place on the cogs
+  const places = cogs.flatMap((cog, index) => cogOutlines(cog.teeth).flat().map(([x, y]) => ({ cog: index, x, y })));
   const count = places.length;
-  const particleAt = shuffled(count);
 
-  let width, height, unit, clusterLeft, clusterTop, floating, linkDistance, logoBoxes;
+  let width, height, unit, clusterLeft, clusterTop, floating, linkDistance;
   let changed = true;
   const measure = () => {
     const scale = Math.min(window.devicePixelRatio || 1, 2);
@@ -205,21 +211,6 @@ function startBackground() {
     clusterTop = box.top;
     floating = Math.round(Math.min(Math.max((width * height) / PARTICLE_AREA, 40), count));
     linkDistance = Math.min(Math.max(width * 0.08, 90), 130);
-
-    // The logo forms beside the hero's content when there's room, taking turns on each side, and otherwise
-    // behind it (dimmer, so the text stays readable)
-    const middle = ((document.querySelector('.site-header')?.getBoundingClientRect().height ?? 0) + height) / 2;
-    const parts = [...document.querySelectorAll('.hero > *')].map((part) => part.getBoundingClientRect());
-    const contentLeft = Math.min(width / 2, ...parts.map((part) => part.left));
-    const contentRight = Math.max(width / 2, ...parts.map((part) => part.right));
-    const room = Math.min(contentLeft, width - contentRight);
-    const square = (centerX, size, dim) => ({ x: centerX - size / 2, y: middle - size / 2, size, dim });
-    if (room >= 280) {
-      const size = Math.min(room - 60, height * 0.6, 440);
-      logoBoxes = [square(contentLeft / 2, size, 1), square((contentRight + width) / 2, size, 1)];
-    } else {
-      logoBoxes = [square(width / 2, Math.min(height * 0.72, width * 0.86, 620), 0.5)];
-    }
     changed = true;
   };
   measure();
@@ -227,6 +218,7 @@ function startBackground() {
   const particles = Array.from({ length: count }, () => {
     const angle = Math.random() * 2 * Math.PI;
     const speed = 0.008 + Math.random() * 0.017; // px per ms
+    const color = PARTICLE_COLORS[Math.floor(Math.random() * PARTICLE_COLORS.length)];
     return {
       x: Math.random() * width,
       y: Math.random() * height,
@@ -235,46 +227,132 @@ function startBackground() {
       pushX: 0,
       pushY: 0,
       radius: 1 + Math.random() * 1.2,
-      color: PARTICLE_COLORS[Math.floor(Math.random() * PARTICLE_COLORS.length)],
+      color,
+      // how much it's part of a logo, which shows it (if it doesn't show while floating) in that part's colour
+      glow: 0,
+      glowColor: color,
+      spot: null,
       wobble: Math.random() * 2 * Math.PI,
     };
   });
-  particleAt.forEach((particle, place) => {
+  shuffled(count).forEach((particle, place) => {
     particles[particle].place = places[place];
   });
 
-  let logo = null;
-  sampleLogo(count)
-    .then((sample) => {
-      if (!sample) return;
-      shuffled(count).forEach((particle, i) => {
-        particles[particle].logo = sample.points[i];
-      });
-      logo = sample;
-    })
-    .catch(() => {});
-
   const pointer = { x: 0, y: 0, over: false };
-  let logoStart = performance.now() + LOGO_TIMES.first;
-  let logoTurn = 0;
-  // How far into the logo the particles are, scheduling the next one once the last has scattered
-  const logoAmount = (now) => {
-    const { assemble, hold, scatter, restMin, restMax } = LOGO_TIMES;
-    if (now - logoStart > assemble + hold + scatter) {
-      logoStart = now + restMin + Math.random() * (restMax - restMin);
-      logoTurn++;
+  let formation = null;
+  let nextFormation = performance.now() + LOGO_TIMES.first;
+  // a logo that's forming when the window changes size lets go, since its spot may no longer fit
+  addEventListener('resize', () => {
+    if (!formation) return;
+    const now = performance.now();
+    for (const spot of formation.spots) spot.release = Math.min(spot.release, now);
+    formation.end = Math.min(formation.end, now + 1500);
+  });
+
+  // A random spot on the screen for the logo, clear of the hero's text. On small screens it shrinks to fit a gap
+  // if it has to, and if there's no gap at all it goes where it covers the least text and is drawn fainter.
+  const pickLogoBox = () => {
+    const largest = Math.min(Math.max(Math.min(width, height) * 0.34, 170), 300);
+    const top = (document.querySelector('.site-header')?.getBoundingClientRect().height ?? 0) + 16;
+    const text = [...document.querySelectorAll('.hero > *')].map((part) => part.getBoundingClientRect());
+    let best = null;
+    for (const size of [largest, largest * 0.8, Math.max(largest * 0.6, 100)]) {
+      const clear = [];
+      // every 8px across and down, always trying at least one spot even if the logo doesn't fit on the screen
+      for (let y = top; y === top || y <= height - size - 16; y += 8) {
+        for (let x = 16; x === 16 || x <= width - size - 16; x += 8) {
+          const covered = text.reduce((total, part) => {
+            const across = Math.min(x + size, part.right + 24) - Math.max(x, part.left - 24);
+            const down = Math.min(y + size, part.bottom + 24) - Math.max(y, part.top - 24);
+            return total + (across > 0 && down > 0 ? across * down : 0);
+          }, 0);
+          if (!covered) clear.push({ x, y });
+          else if (!best || covered < best.covered) best = { x, y, size, covered };
+        }
+      }
+      if (clear.length) return { ...clear[Math.floor(Math.random() * clear.length)], size, faint: false };
     }
-    const t = now - logoStart;
-    if (t < 0) return 0;
-    if (t < assemble) return smooth(t / assemble);
-    if (t < assemble + hold) return 1;
-    return 1 - smooth((t - assemble - hold) / scatter);
+    return { ...best, faint: true };
   };
 
-  // Floating: drift, bounce off the screen's edges and get nudged away from the mouse pointer
-  const drift = (elapsed) => {
+  const startFormation = (now) => {
+    const box = pickLogoBox();
+    const middleX = box.x + box.size / 2;
+    const middleY = box.y + box.size / 2;
+    // Particles that don't show while floating gather round the spot first, so the logo is made of particles from
+    // close by rather than from all over the screen
+    particles.forEach((p, i) => {
+      if (i < floating || p.spot || p.glow > 0.01) return;
+      const angle = Math.random() * 2 * Math.PI;
+      const distance = box.size * (0.3 + Math.random() * 0.7);
+      p.x = middleX + Math.cos(angle) * distance;
+      p.y = middleY + Math.sin(angle) * distance;
+    });
+
+    const spots = LOGO_OUTLINE.flatMap(({ color, points }) =>
+      points.map(([x, y]) => ({ color, x: box.x + x * box.size, y: box.y + y * box.size, link: 0, arrived: false }))
+    );
+    // In a random order, each spot takes the nearest particle that's still free, which sets off for it at a random time
+    const free = new Set(particles.filter((p) => !p.spot));
+    for (const index of shuffled(spots.length)) {
+      const spot = spots[index];
+      let nearest = null;
+      let nearestDistance = Infinity;
+      for (const p of free) {
+        const distance = (p.x - spot.x) ** 2 + (p.y - spot.y) ** 2;
+        if (distance < nearestDistance) {
+          nearest = p;
+          nearestDistance = distance;
+        }
+      }
+      free.delete(nearest);
+      nearest.spot = spot;
+      nearest.glowColor = spot.color;
+      spot.particle = nearest;
+      spot.start = now + Math.random() * LOGO_TIMES.gather;
+      spot.release = now + LOGO_TIMES.gather + LOGO_TIMES.hold + Math.random() * LOGO_TIMES.scatter;
+    }
+    formation = { box, spots, end: now + LOGO_TIMES.gather + LOGO_TIMES.hold + LOGO_TIMES.scatter + 1500 };
+  };
+
+  // Lets particles go once their time is up, and fades each piece of the outline in once both of its ends have
+  // arrived, and out once either leaves
+  const updateFormation = (now, elapsed) => {
+    const { box, spots } = formation;
+    const fade = 1 - Math.exp(-elapsed / 250);
+    for (const spot of spots) {
+      const p = spot.particle;
+      if (p.spot === spot && now >= spot.release) {
+        // drift away from the middle of the logo
+        p.spot = null;
+        const angle = Math.atan2(p.y - (box.y + box.size / 2), p.x - (box.x + box.size / 2)) + Math.random() - 0.5;
+        const speed = 0.012 + Math.random() * 0.015;
+        p.vx = Math.cos(angle) * speed;
+        p.vy = Math.sin(angle) * speed;
+      }
+      if (p.spot === spot && now >= spot.start && Math.hypot(p.x - spot.x, p.y - spot.y) < 3) spot.arrived = true;
+      spot.link += ((p.spot === spot && spot.arrived ? 1 : 0) - spot.link) * fade;
+    }
+  };
+
+  // Floating: drift, bounce off the screen's edges and get nudged away from the mouse pointer. Particles in a logo
+  // head for their spot in it instead.
+  const drift = (now, elapsed) => {
     const damping = 0.94 ** (elapsed / 16);
+    const pull = 1 - Math.exp(-elapsed / 280);
+    const brighten = 1 - Math.exp(-elapsed / 400);
+    const dimDown = 1 - Math.exp(-elapsed / 900);
     for (const p of particles) {
+      const heading = p.spot && now >= p.spot.start;
+      p.glow += ((heading ? 1 : 0) - p.glow) * (heading ? brighten : dimDown);
+      if (heading) {
+        p.x += (p.spot.x + Math.sin(now / 650 + p.wobble) * 1.2 - p.x) * pull;
+        p.y += (p.spot.y + Math.cos(now / 800 + p.wobble) * 1.2 - p.y) * pull;
+        p.pushX = 0;
+        p.pushY = 0;
+        continue;
+      }
       if (pointer.over) {
         const dx = p.x - pointer.x;
         const dy = p.y - pointer.y;
@@ -302,26 +380,13 @@ function startBackground() {
     }
   };
 
-  // Where and how each particle shows, blended from where it floats towards its spot in the logo and on the cogs.
-  // Only the first `floating` particles show while floating; the rest appear as the shapes form.
-  const place = (now, scrolled, inLogo, onCogs) => {
-    const turns = cogs.map((cog) => ((cog.phase + cog.spin * scrolled * COG_TURN_PER_PX) * Math.PI) / 180);
-    const logoBox = logoBoxes[logoTurn % logoBoxes.length];
-    const logoDot = logo ? logo.gap * logoBox.size * 0.28 : 0;
+  // Where and how each particle shows, blended towards its place on the cogs as the page scrolls down. Only the
+  // first `floating` particles show while floating; the rest appear in the logo and on the cogs.
+  const place = (turns, onCogs) => {
     particles.forEach((p, i) => {
-      let { x, y, radius } = p;
-      let [red, green, blue] = p.color;
-      let alpha = i < floating ? 1 : 0;
-      if (inLogo > 0) {
-        const spot = p.logo;
-        x += (logoBox.x + spot.x * logoBox.size + Math.sin(now / 650 + p.wobble) * 1.5 - x) * inLogo;
-        y += (logoBox.y + spot.y * logoBox.size + Math.cos(now / 800 + p.wobble) * 1.5 - y) * inLogo;
-        radius += (logoDot - radius) * inLogo;
-        red += (spot.color[0] - red) * inLogo;
-        green += (spot.color[1] - green) * inLogo;
-        blue += (spot.color[2] - blue) * inLogo;
-        alpha += (1 - alpha) * inLogo;
-      }
+      let { x, y } = p;
+      let radius = p.radius + 0.6 * p.glow;
+      let alpha = i < floating ? 1 : p.glow;
       if (onCogs > 0) {
         const { cog, x: cogX, y: cogY } = p.place;
         const cos = Math.cos(turns[cog]);
@@ -331,11 +396,12 @@ function startBackground() {
         radius += (1.6 - radius) * onCogs;
         alpha += (1 - alpha) * onCogs;
       }
+      const tint = p.color.map((value, c) => Math.round(value + (p.glowColor[c] - value) * p.glow));
       p.shownX = x;
       p.shownY = y;
       p.shownRadius = radius;
       p.shownAlpha = alpha;
-      p.shownColor = `${Math.round(red)}, ${Math.round(green)}, ${Math.round(blue)}`;
+      p.shownColor = tint.join(', ');
     });
   };
 
@@ -346,17 +412,19 @@ function startBackground() {
     context.stroke();
   };
 
-  const draw = (inLogo, onCogs) => {
+  const draw = (turns, onCogs) => {
     context.clearRect(0, 0, width, height);
     context.lineWidth = 1;
     // Floating particles link up with ones close by, and with the mouse pointer. Only the ones that show while
-    // floating link up, and the links fade out quickly as the particles head for the logo or the cogs.
-    const loose = (1 - inLogo) * (1 - Math.min(onCogs * 2, 1)) ** 2;
+    // floating and aren't in a logo link up, and the links fade out quickly as the page scrolls towards the cogs.
+    const loose = (1 - Math.min(onCogs * 2, 1)) ** 2;
     if (loose > 0.01) {
       for (let i = 0; i < floating; i++) {
         const a = particles[i];
+        if (a.glow > 0.05) continue;
         for (let j = i + 1; j < floating; j++) {
           const b = particles[j];
+          if (b.glow > 0.05) continue;
           const distance = Math.hypot(a.shownX - b.shownX, a.shownY - b.shownY);
           if (distance >= linkDistance) continue;
           context.strokeStyle = `rgba(110, 160, 255, ${(1 - distance / linkDistance) * 0.3 * loose})`;
@@ -371,23 +439,40 @@ function startBackground() {
         }
       }
     }
-    // On the cogs, each particle joins the next one around the outline. These only fade in near the end, so they
-    // don't stretch across the screen while the particles are still on their way.
+
+    // The logo's outline: each particle joins the next one around its part of the outline
+    if (formation && onCogs < 0.99) {
+      const { box, spots } = formation;
+      let first = 0;
+      for (const { points } of LOGO_OUTLINE) {
+        for (let k = 0; k < points.length; k++) {
+          const a = spots[first + k];
+          const b = spots[first + ((k + 1) % points.length)];
+          const strength = Math.min(a.link, b.link) * (1 - onCogs) * (box.faint ? 0.5 : 1);
+          if (strength < 0.01) continue;
+          context.strokeStyle = `rgba(${a.color.join(', ')}, ${0.6 * strength})`;
+          line(a.particle.shownX, a.particle.shownY, b.particle.shownX, b.particle.shownY);
+        }
+        first += points.length;
+      }
+    }
+
+    // The cogs' outlines, curves and all, once the particles have nearly reached them
     if (onCogs > 0.3) {
       context.strokeStyle = `rgba(238, 241, 248, ${0.2 * onCogs ** 3})`;
-      context.beginPath();
-      for (const [start, length] of loops) {
-        for (let k = 0; k < length; k++) {
-          const a = particles[particleAt[start + k]];
-          const b = particles[particleAt[start + ((k + 1) % length)]];
-          context.moveTo(a.shownX, a.shownY);
-          context.lineTo(b.shownX, b.shownY);
-        }
-      }
-      context.stroke();
+      cogs.forEach((cog, i) => {
+        context.save();
+        context.translate(clusterLeft + cog.x * unit, clusterTop + cog.y * unit);
+        context.rotate(turns[i]);
+        context.scale(unit, unit);
+        context.lineWidth = 1 / unit;
+        context.stroke(cogShapes[i]);
+        context.restore();
+      });
     }
-    // dimmer on the cogs (and in a logo behind the hero's text), so the text over them stays easy to read
-    const dim = 0.85 * (1 - (1 - logoBoxes[logoTurn % logoBoxes.length].dim) * inLogo) * (1 - 0.5 * onCogs);
+
+    // particles, dimmer on the cogs so the text over them stays easy to read
+    const dim = 0.85 * (1 - 0.5 * onCogs);
     for (const p of particles) {
       if (p.shownAlpha < 0.01) continue;
       context.fillStyle = `rgba(${p.shownColor}, ${p.shownAlpha * dim})`;
@@ -419,16 +504,29 @@ function startBackground() {
     if (onCogs === 1 && !changed) return;
     changed = false;
 
-    const inLogo = logo ? logoAmount(now) : 0;
-    drift(elapsed);
-    place(now, scrolled, inLogo, onCogs);
-    draw(inLogo, onCogs);
+    // Updated before checking whether it's over, so particles still in it get let go even if frames were skipped
+    // (the tab was hidden, or the page sat on the cogs) until after it was meant to end
+    if (formation) {
+      updateFormation(now, elapsed);
+      if (now > formation.end) {
+        formation = null;
+        nextFormation = now + LOGO_TIMES.restMin + Math.random() * (LOGO_TIMES.restMax - LOGO_TIMES.restMin);
+      }
+    }
+    // a new logo only forms near the top of the page, where it can be seen
+    if (!formation && now >= nextFormation) {
+      if (onCogs < 0.2) startFormation(now);
+      else nextFormation = now + 2000;
+    }
+
+    const turns = cogs.map((cog) => ((cog.phase + cog.spin * scrolled * COG_TURN_PER_PX) * Math.PI) / 180);
+    drift(now, elapsed);
+    place(turns, onCogs);
+    draw(turns, onCogs);
   };
   requestAnimationFrame(frame);
 
   addEventListener('resize', measure);
-  // web fonts change the hero text's width once they load
-  document.fonts?.ready.then(measure);
   addEventListener(
     'pointermove',
     (event) => {
