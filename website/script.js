@@ -118,10 +118,13 @@ function buildCogLayer(cogs) {
 
 // Particles float about the top of the page, linked by faint lines when they're close and to the mouse pointer.
 // Every so often, particles around a random spot on the screen link up into the logo's outline piece by piece, then
-// drift apart again. Scrolling down gathers them all onto the cogs.
+// drift apart again. Scrolling down gathers them all onto the cogs, once any logo has faded out.
 const PARTICLE_COLORS = [[110, 160, 255], [110, 160, 255], [240, 162, 124]]; // light blue twice as often as peach
 const PARTICLE_AREA = 9000; // px² of screen per floating particle; the rest only show up in the logo and on the cogs
 const PARTICLE_GATHER = 0.8; // screen heights of scrolling it takes for the particles to reach the cogs
+// How far the particles have gathered towards the cogs (0 to 1) when a logo has faded out. Until then the particles
+// in it hold their places, so it keeps its shape.
+const LOGO_FADE = 0.4;
 const POINTER_REACH = 180; // px
 // ms: when the first logo forms, how spread out the times its particles set off and let go are, how long it holds
 // in between, and the wait before the next one
@@ -169,6 +172,8 @@ const LOGO_OUTLINE = [
 ];
 
 const smooth = (t) => t * t * (3 - 2 * t);
+// How strongly a logo shows, fading out as the particles gather towards the cogs
+const logoShows = (onCogs) => 1 - smooth(Math.min(onCogs / LOGO_FADE, 1));
 
 function shuffled(count) {
   const order = [...Array(count).keys()];
@@ -381,22 +386,28 @@ function startBackground() {
   };
 
   // Where and how each particle shows, blended towards its place on the cogs as the page scrolls down. Only the
-  // first `floating` particles show while floating; the rest appear in the logo and on the cogs.
+  // first `floating` particles show while floating; the rest appear in the logo and on the cogs. Particles in a logo
+  // hold their places in it until it has faded out, then catch up with the rest, since each one heading off towards
+  // its own place on the cogs would pull the logo out of shape.
   const place = (turns, onCogs) => {
+    const caughtUp = smooth(Math.min(Math.max((onCogs - LOGO_FADE) / (1 - LOGO_FADE), 0), 1));
     particles.forEach((p, i) => {
+      const toCogs = onCogs + (caughtUp - onCogs) * Math.min(p.glow * 2, 1);
       let { x, y } = p;
       let radius = p.radius + 0.6 * p.glow;
       let alpha = i < floating ? 1 : p.glow;
-      if (onCogs > 0) {
+      if (toCogs > 0) {
         const { cog, x: cogX, y: cogY } = p.place;
         const cos = Math.cos(turns[cog]);
         const sin = Math.sin(turns[cog]);
-        x += (clusterLeft + (cogs[cog].x + cogX * cos - cogY * sin) * unit - x) * onCogs;
-        y += (clusterTop + (cogs[cog].y + cogX * sin + cogY * cos) * unit - y) * onCogs;
-        radius += (1.6 - radius) * onCogs;
-        alpha += (1 - alpha) * onCogs;
+        x += (clusterLeft + (cogs[cog].x + cogX * cos - cogY * sin) * unit - x) * toCogs;
+        y += (clusterTop + (cogs[cog].y + cogX * sin + cogY * cos) * unit - y) * toCogs;
+        radius += (1.6 - radius) * toCogs;
+        alpha += (1 - alpha) * toCogs;
       }
-      const tint = p.color.map((value, c) => Math.round(value + (p.glowColor[c] - value) * p.glow));
+      // in its part of the logo's colour while it's in one, and back in its own colour on the cogs
+      const tinted = p.glow * (1 - toCogs);
+      const tint = p.color.map((value, c) => Math.round(value + (p.glowColor[c] - value) * tinted));
       p.shownX = x;
       p.shownY = y;
       p.shownRadius = radius;
@@ -440,15 +451,17 @@ function startBackground() {
       }
     }
 
-    // The logo's outline: each particle joins the next one around its part of the outline
-    if (formation && onCogs < 0.99) {
-      const { box, spots } = formation;
+    // The logo's outline: each particle joins the next one around its part of the outline. It fades out as the page
+    // scrolls towards the cogs, before its particles leave their places.
+    const logo = formation ? logoShows(onCogs) * (formation.box.faint ? 0.5 : 1) : 0;
+    if (logo > 0.01) {
+      const { spots } = formation;
       let first = 0;
       for (const { points } of LOGO_OUTLINE) {
         for (let k = 0; k < points.length; k++) {
           const a = spots[first + k];
           const b = spots[first + ((k + 1) % points.length)];
-          const strength = Math.min(a.link, b.link) * (1 - onCogs) * (box.faint ? 0.5 : 1);
+          const strength = Math.min(a.link, b.link) * logo;
           if (strength < 0.01) continue;
           context.strokeStyle = `rgba(${a.color.join(', ')}, ${0.6 * strength})`;
           line(a.particle.shownX, a.particle.shownY, b.particle.shownX, b.particle.shownY);
@@ -513,9 +526,9 @@ function startBackground() {
         nextFormation = now + LOGO_TIMES.restMin + Math.random() * (LOGO_TIMES.restMax - LOGO_TIMES.restMin);
       }
     }
-    // a new logo only forms near the top of the page, where it can be seen
+    // a new logo only forms near the top of the page, where it shows clearly
     if (!formation && now >= nextFormation) {
-      if (onCogs < 0.2) startFormation(now);
+      if (logoShows(onCogs) > 0.8) startFormation(now);
       else nextFormation = now + 2000;
     }
 
