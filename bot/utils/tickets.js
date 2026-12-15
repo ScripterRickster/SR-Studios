@@ -1,6 +1,5 @@
 const {
   ActionRowBuilder,
-  AttachmentBuilder,
   ButtonBuilder,
   ButtonStyle,
   ChannelType,
@@ -15,7 +14,7 @@ const Ticket = require('../models/Ticket');
 const { getGuildConfig, updateGuildConfig } = require('./guildConfig');
 const { sendLog } = require('./logs');
 const { truncate, pluralize } = require('./format');
-const { fetchTicketMessages, toTranscriptMessage, renderTranscript, transcriptFileName } = require('./transcripts');
+const { fetchTicketMessages, toTranscriptMessage } = require('./transcripts');
 const { getBaseUrl, isDiscordLoginConfigured } = require('./verification');
 
 const PANEL_SELECT_ID = 'ticket:open';
@@ -241,7 +240,7 @@ async function confirmTicketClose(interaction) {
   await interaction.reply({
     content:
       'Close this ticket? The channel will be deleted.\n' +
-      'Saving a transcript also sends a copy to the person who opened the ticket.',
+      'Saving a transcript lets everyone involved view and download it on the website, and sends the person who opened the ticket a link.',
     components: [
       new ActionRowBuilder().addComponents(
         new ButtonBuilder()
@@ -280,7 +279,6 @@ function buildClosedEmbed(ticket, { transcriptOnline }) {
     )
     .setColor('#2b7bff')
     .setTimestamp(ticket.closedAt);
-  if (ticket.closeReason) embed.addFields({ name: 'Reason', value: truncate(ticket.closeReason, 1024) });
   if (transcriptOnline) {
     embed.addFields({
       name: 'Transcript Available Until',
@@ -290,12 +288,11 @@ function buildClosedEmbed(ticket, { transcriptOnline }) {
   return embed;
 }
 
-async function closeTicket(interaction, channel, { reason, transcript = false } = {}) {
+async function closeTicket(interaction, channel, { transcript = false } = {}) {
   const problem = await getCloseError(interaction.member, channel);
   if (problem) return interaction.reply(ephemeral(problem));
 
-  if (interaction.isButton()) await interaction.update({ content: 'Closing ticket...', components: [] });
-  else await interaction.reply(ephemeral('Closing ticket...'));
+  await interaction.update({ content: 'Closing ticket...', components: [] });
 
   const { guild, user } = interaction;
   const record = await getTicketRecord(channel);
@@ -315,7 +312,6 @@ async function closeTicket(interaction, channel, { reason, transcript = false } 
     participants,
     expiresAt: new Date(closedAt.getTime() + transcriptRetentionDays * DAY_MS),
   };
-  if (reason) update.closeReason = reason;
   if (transcript) update.transcript = messages.map(toTranscriptMessage);
   // Saved before the channel is deleted so nothing is lost if saving fails
   const ticket = await Ticket.findByIdAndUpdate(record._id, { $set: update }, { new: true }).lean();
@@ -334,14 +330,12 @@ async function closeTicket(interaction, channel, { reason, transcript = false } 
   };
   await sendLog(guild, 'ticketLogs', summary);
 
-  if (transcript) {
+  // Transcripts can only be viewed and downloaded on the website, so the person who opened the ticket gets a link
+  if (transcriptUrl) {
     await interaction.client.users
       .send(ticket.openerId, {
-        content:
-          `Your ticket in **${guild.name}** was closed. A copy of the transcript is attached.` +
-          (transcriptUrl ? ` You can also view it online for the next ${pluralize(transcriptRetentionDays, 'day')}.` : ''),
+        content: `Your ticket in **${guild.name}** was closed. You can view and download the transcript on the website for the next ${pluralize(transcriptRetentionDays, 'day')}.`,
         ...summary,
-        files: [new AttachmentBuilder(Buffer.from(renderTranscript(ticket)), { name: transcriptFileName(ticket) })],
       })
       .catch(() => {});
   }
