@@ -1,6 +1,6 @@
 const { SlashCommandBuilder, EmbedBuilder, MessageFlags, PermissionFlagsBits } = require('discord.js');
 const { getGuildConfig } = require('../utils/guildConfig');
-const { isDiscordLoginConfigured, isVerificationConfigured } = require('../utils/verification');
+const { isDiscordLoginConfigured, isVerificationConfigured, getBaseUrl } = require('../utils/verification');
 const { pluralize, truncate } = require('../utils/format');
 
 // Staff commands are grouped by the permission Discord requires to use them by default
@@ -28,7 +28,8 @@ module.exports = {
 
     const { ticketPanel, transcriptRetentionDays } = await getGuildConfig(interaction.guild.id);
     const transcriptNote = isDiscordLoginConfigured()
-      ? ` If a transcript is saved when it's closed, everyone involved can view and download it on the website for ${pluralize(transcriptRetentionDays, 'day')}.`
+      ? ` If a transcript is saved when it's closed, everyone involved can view and download it on the website for ${pluralize(transcriptRetentionDays, 'day')}. ` +
+        `Log in there with Discord to see [your tickets](${getBaseUrl()}/tickets).`
       : '';
     fields.push({
       name: 'Tickets',

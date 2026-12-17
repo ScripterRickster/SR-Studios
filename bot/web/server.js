@@ -2,6 +2,9 @@ const express = require("express");
 const path = require("path");
 const createVerificationRouter = require("./verification");
 const createTranscriptRouter = require("./transcripts");
+const createTicketsRouter = require("./tickets");
+const { createAuthRouter } = require("./auth");
+const { createProductsRouter, sendHomePage, loadProducts } = require("./products");
 const { DISCORD_CALLBACK_PATH } = require("./common");
 const {
   isVerificationConfigured,
@@ -15,7 +18,11 @@ function startWebServer(client) {
   const server = express();
   server.disable("x-powered-by");
 
-  // web stuff (index.html, /privacy, /terms, ...)
+  // The home page, with the products filled in from the database
+  server.get(["/", "/index", "/index.html"], sendHomePage);
+  loadProducts();
+
+  // web stuff (/privacy, /terms, styles, scripts, ...)
   server.use(express.static(WEBSITE_DIR, { extensions: ["html"] }));
 
   server.all("/", (req, res) => {
@@ -30,14 +37,20 @@ function startWebServer(client) {
     });
   });
 
-  // Ticket transcripts, which need a Discord sign-in to view
+  // The products on the home page, which the owner can edit on the website
+  server.use("/api/products", createProductsRouter());
+
+  // Logging in to the website with Discord, for the tickets page, ticket transcripts and editing the products
   if (isDiscordLoginConfigured()) {
-    const transcripts = createTranscriptRouter();
-    // Transcript sign-ins come back to verification's Discord callback, so they're picked out before verification
-    server.get(DISCORD_CALLBACK_PATH, transcripts.signInCallback);
-    server.use("/transcripts", transcripts.router);
+    const auth = createAuthRouter();
+    // Log-ins come back to verification's Discord callback, so they're picked out before verification
+    server.get(DISCORD_CALLBACK_PATH, auth.signInCallback);
+    server.use(auth.router);
+    server.use("/transcripts", createTranscriptRouter());
+    server.use("/tickets", createTicketsRouter(client));
   } else {
-    console.warn("Ticket transcripts can't be viewed on the website until publicurl, botclientid and botclientsecret are set.");
+    server.get("/api/me", (req, res) => res.json({ loginAvailable: false, user: null, owner: false }));
+    console.warn("Logging in to the website (tickets, transcripts and editing products) needs publicurl, botclientid and botclientsecret.");
   }
 
   // Discord <-> Roblox OAuth verification
