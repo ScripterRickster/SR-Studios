@@ -18,13 +18,15 @@
       <a href="/#about">About</a>
       <a href="/#products">Products</a>
       <a href="/#community">Community</a>
-      <a class="button button-small" href="https://discord.gg/neTcS23xh7" target="_blank" rel="noopener">Join Discord</a>
+      <div class="account">
+        <a class="account-button" href="/login" aria-label="Log in with Discord"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M12 12a5 5 0 1 0 0-10 5 5 0 0 0 0 10Zm0 2c-4.4 0-8 2.2-8 5v1a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-1c0-2.8-3.6-5-8-5Z"/></svg></a>
+      </div>
     </nav>
   </header>
 
   <main class="legal">
     <h1>Privacy Policy</h1>
-    <p class="updated">Last updated: December 15, 2026</p>
+    <p class="updated">Last updated: December 16, 2026</p>
 
     <p>This policy explains what information the SR Studios Bot (“the bot”), its Roblox verification (“SR Studios Verification”) and this website collect, how it is used, and the choices you have. “We” and “us” mean SR Studios.</p>
 
@@ -32,11 +34,12 @@
     <ul>
       <li><strong>Roblox verification.</strong> When you verify, you sign in with Discord and then with Roblox. Discord shares your basic account details (such as your user ID and username), and we keep only your <strong>Discord user ID</strong>. Roblox shares your Roblox user ID and basic profile (username, display name, avatar and profile link), and we keep your <strong>Roblox user ID, username and display name</strong>. We also store when you verified.</li>
       <li><strong>Sign-in tokens and passwords.</strong> We never see your Discord or Roblox password. The temporary sign-in tokens Discord and Roblox give us are used once to read the details above and are then discarded.</li>
+      <li><strong>Logging in to this website.</strong> You can log in to this website with Discord to see your support tickets and view ticket transcripts. Discord shares your basic account details, and while you’re logged in the web server keeps your <strong>Discord user ID, username, display name and avatar</strong> in its memory to show your account and your tickets. They aren’t saved in our database.</li>
       <li><strong>Moderation records.</strong> If you are warned, muted, kicked, banned, softbanned, unmuted or unbanned, whether by staff or automatically for posting in our honeypot channel, we store your Discord user ID, the ID of the staff member or bot that took the action, the action, the reason, the duration and the time.</li>
       <li><strong>Support tickets.</strong> When you open a ticket, we store your Discord user ID, the ticket type, the reason you gave and when it was opened. When the ticket is claimed and closed, we also store who claimed and closed it and the Discord user IDs and display names of everyone involved. If a transcript is saved when the ticket is closed, we also store the ticket’s messages, including each author’s display name and avatar and links to any attachments.</li>
       <li><strong>Activity posted in Discord.</strong> The bot posts some activity to staff-only channels in our Discord server, including edited and deleted messages (with their content and attachments), moderation actions, ticket activity, messages staff send through the bot, and verifications and account unlinks. Verification logs show your Discord account, your Roblox username, display name, avatar and profile link, when both accounts were created (the Roblox details are read from your public Roblox profile), and the Roblox account you were linked to before if you switch accounts. Tickets you submit are posted in Discord channels along with your Discord account. Apart from the ticket records and transcripts described above, this content lives in Discord and is not stored in our database.</li>
       <li><strong>Server settings.</strong> The bot stores settings for each server, such as which channels and roles to use. These do not contain personal information.</li>
-      <li><strong>Website.</strong> This website has no analytics, ads or tracking cookies. During verification it sets one temporary cookie containing a random session ID to keep the sign-in secure; it expires after 10 minutes. Signing in with Discord to view a ticket transcript sets a cookie containing a random session ID that keeps you signed in for up to 24 hours. Our hosting provider may keep standard server logs, such as IP addresses and request times, for security and reliability.</li>
+      <li><strong>Website.</strong> This website has no analytics, ads or tracking cookies. Verifying or logging in sets a temporary cookie to keep the sign-in secure; it expires after 10 minutes. Logging in also sets a cookie containing a random session ID that keeps you logged in for up to 7 days, or until you log out. Our hosting provider may keep standard server logs, such as IP addresses and request times, for security and reliability.</li>
     </ul>
 
     <h2>2. How we use it</h2>
@@ -45,6 +48,7 @@
       <li>To show your linked Roblox account to you and to staff.</li>
       <li>To moderate the community and enforce our rules.</li>
       <li>To run features such as tickets and ticket transcripts.</li>
+      <li>To show you your account and the tickets you opened or took part in when you log in to this website.</li>
     </ul>
     <p>We do not sell your information or use it for advertising.</p>
 
@@ -53,7 +57,7 @@
       <li><strong>Discord and Roblox</strong>, as part of signing in and running the bot on Discord.</li>
       <li><strong>Our hosting and database providers</strong>, who store and process data on our behalf.</li>
       <li><strong>SR Studios staff</strong>, who can see logs, linked accounts, ticket records and moderation records.</li>
-      <li><strong>People involved in a ticket</strong>, who can view and download its transcript after signing in with Discord until it is deleted. The person who opened the ticket is also sent a link to it.</li>
+      <li><strong>People involved in a ticket</strong>, who can view and download its transcript after logging in to this website with Discord until it is deleted. The person who opened the ticket is also sent a link to it.</li>
       <li><strong>Authorities</strong>, if we are required to by law.</li>
     </ul>
 
@@ -63,6 +67,7 @@
       <li>Moderation records are kept until staff remove them.</li>
       <li>Closed tickets, including their transcripts, are deleted automatically after the number of days set by staff (30 by default). You can ask us to remove them sooner. Copies of transcripts that were downloaded are not affected.</li>
       <li>Content posted in Discord channels stays until it is deleted from Discord.</li>
+      <li>You stay logged in to this website for up to 7 days, until you log out, or until the web server restarts. The details it kept while you were logged in are then forgotten.</li>
     </ul>
 
     <h2>5. Your choices</h2>
@@ -94,5 +99,7 @@
       <a href="https://www.roblox.com/communities/35835030/S-R-Studios" target="_blank" rel="noopener">Roblox Group</a>
     </nav>
   </footer>
+
+  <script src="/account.js" defer></script>
 </body>
 </html>

@@ -10,7 +10,7 @@ const missingVerificationEnv = () => REQUIRED_ENV.filter((key) => !process.env[k
 
 const isVerificationConfigured = () => missingVerificationEnv().length === 0;
 
-// Signing in to the website with Discord (used for ticket transcripts)
+// Logging in to the website with Discord (for the tickets page, ticket transcripts and editing the products)
 const isDiscordLoginConfigured = () => DISCORD_LOGIN_ENV.every((key) => process.env[key]);
 
 const getBaseUrl = () => process.env.publicurl?.replace(/\/+$/, '');

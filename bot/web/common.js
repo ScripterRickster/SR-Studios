@@ -4,7 +4,7 @@ const { getBaseUrl } = require('../utils/verification');
 
 const DISCORD_API = 'https://discord.com/api/v10';
 // Discord only sends people back to redirect URLs registered for the app, so every Discord sign-in on the website
-// (Roblox verification and ticket transcripts) comes back to this one URL. It's the only one that needs registering.
+// (Roblox verification and logging in to the website) comes back to this one URL. It's the only one that needs registering.
 const DISCORD_CALLBACK_PATH = '/verify/discord/callback';
 const discordRedirectUri = () => `${getBaseUrl()}${DISCORD_CALLBACK_PATH}`;
 
@@ -62,9 +62,9 @@ async function fetchDiscordUser(code) {
   return getWithToken(`${DISCORD_API}/users/@me`, token.access_token);
 }
 
-// A message page in the website's style. `actions` is trusted HTML for the buttons under the message.
-function sendPage(res, status, { title, message, actions }) {
-  const success = status < 400;
+// A page in the website's style, with the same header (account button included) and footer as the static pages.
+// `main` is trusted HTML for the page's <main> element.
+function sendSitePage(res, status, { title, main }) {
   res.status(status).type('html').send(`<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -80,9 +80,40 @@ function sendPage(res, status, { title, message, actions }) {
       <img src="/images/Main_Logo.png" alt="" width="36" height="36">
       <span>SR Studios</span>
     </a>
+    <nav class="site-nav" aria-label="Main">
+      <a href="/#about">About</a>
+      <a href="/#products">Products</a>
+      <a href="/#community">Community</a>
+      <div class="account">
+        <a class="account-button" href="/login" aria-label="Log in with Discord"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M12 12a5 5 0 1 0 0-10 5 5 0 0 0 0 10Zm0 2c-4.4 0-8 2.2-8 5v1a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-1c0-2.8-3.6-5-8-5Z"/></svg></a>
+      </div>
+    </nav>
   </header>
 
-  <main class="result">
+  ${main}
+
+  <footer class="site-footer">
+    <p>© SR Studios. Not affiliated with Roblox Corporation or Discord Inc.</p>
+    <nav aria-label="Legal">
+      <a href="/privacy">Privacy Policy</a>
+      <a href="/terms">Terms of Service</a>
+      <a href="/license">Asset License</a>
+      <a href="https://discord.gg/neTcS23xh7" target="_blank" rel="noopener">Discord</a>
+      <a href="https://www.roblox.com/communities/35835030/S-R-Studios" target="_blank" rel="noopener">Roblox Group</a>
+    </nav>
+  </footer>
+
+  <script src="/account.js" defer></script>
+</body>
+</html>`);
+}
+
+// A message page in the website's style. `actions` is trusted HTML for the buttons under the message.
+function sendPage(res, status, { title, message, actions }) {
+  const success = status < 400;
+  sendSitePage(res, status, {
+    title,
+    main: `<main class="result">
     <div class="card result-card">
       <span class="result-icon ${success ? 'success' : 'error'}" aria-hidden="true">${success ? '✓' : '✕'}</span>
       <h1>${escapeHtml(title)}</h1>
@@ -92,18 +123,8 @@ function sendPage(res, status, { title, message, actions }) {
         <a class="button button-outline" href="/">Home</a>
       </div>
     </div>
-  </main>
-
-  <footer class="site-footer">
-    <p>© SR Studios. Not affiliated with Roblox Corporation or Discord Inc.</p>
-    <nav aria-label="Legal">
-      <a href="/privacy">Privacy Policy</a>
-      <a href="/terms">Terms of Service</a>
-      <a href="/license">Asset License</a>
-    </nav>
-  </footer>
-</body>
-</html>`);
+  </main>`,
+  });
 }
 
 module.exports = {
@@ -114,5 +135,6 @@ module.exports = {
   getWithToken,
   discordAuthorizeUrl,
   fetchDiscordUser,
+  sendSitePage,
   sendPage,
 };

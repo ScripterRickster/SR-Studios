@@ -10,12 +10,6 @@ async function showMemberCount() {
   discordMembers.hidden = false;
 }
 
-function showProductCounts() {
-  for (const group of document.querySelectorAll('.product-group')) {
-    group.querySelector('.product-count').textContent = group.querySelectorAll('.product').length;
-  }
-}
-
 // The hero fills the screen below the sticky header, so the CSS needs the header's height
 function trackHeaderHeight() {
   const header = document.querySelector('.site-header');
@@ -596,7 +590,6 @@ function glideInPageLinks() {
 
 // the member count is optional, so a failed request just leaves it hidden
 showMemberCount().catch(() => {});
-showProductCounts();
 trackHeaderHeight();
 startBackground();
 glideInPageLinks();
