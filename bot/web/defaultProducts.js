@@ -25,6 +25,7 @@ module.exports = [
           { label: 'GitHub Repository', url: 'https://github.com/ScripterRickster/SRX_Admin_System' },
           { label: 'Releases', url: 'https://github.com/ScripterRickster/SRX_Admin_System/releases' },
           { label: 'Testing Place', url: 'https://www.roblox.com/games/92025455885161/SRX-Admin-System' },
+          { label: 'Web Panel', url: '/srx' },
         ],
       },
       {

@@ -154,4 +154,4 @@ function createAuthRouter() {
   return { router, signInCallback };
 }
 
-module.exports = { createAuthRouter, getSession, isOwner, loginUrl, requireOwner };
+module.exports = { createAuthRouter, getSession, isOwner, loginUrl, requireOwner, safeNext, fromOtherSite, OWNER_ID };

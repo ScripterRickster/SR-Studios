@@ -1,0 +1,267 @@
+const SrxIncident = require('../../models/SrxIncident');
+const { sendPage } = require('../common');
+const { hashIp } = require('./crypto');
+const { getLinkedDiscordId } = require('./access');
+
+const MINUTE = 60 * 1000;
+const SWEEP_INTERVAL = MINUTE;
+// Keys each limiter keeps track of. Past this, the oldest are forgotten.
+const MAX_KEYS = 50_000;
+const INCIDENT_WINDOW = 10 * MINUTE;
+const FLUSH_INTERVAL = 15 * 1000;
+// New incidents saved per flush interval. Past this, new offenders share one "overflow" incident per limiter, so a flood
+// from many addresses can't turn into a flood of database writes.
+const MAX_NEW_INCIDENTS = 100;
+const MAX_TRACKED_INCIDENTS = 5000;
+
+// A token bucket: `limit` requests, refilled evenly over `windowMs`
+class Limiter {
+  constructor(name, limit, windowMs) {
+    this.name = name;
+    this.limit = limit;
+    this.rate = limit / windowMs;
+    this.buckets = new Map();
+  }
+
+  // Uses up one request for `key`. Returns 0 when it's allowed, otherwise how many seconds to wait.
+  take(key, now = Date.now()) {
+    let bucket = this.buckets.get(key);
+    if (bucket) {
+      bucket.tokens = Math.min(this.limit, bucket.tokens + (now - bucket.at) * this.rate);
+      bucket.at = now;
+    } else {
+      if (this.buckets.size >= MAX_KEYS) this.buckets.delete(this.buckets.keys().next().value);
+      bucket = { tokens: this.limit, at: now };
+      this.buckets.set(key, bucket);
+    }
+    if (bucket.tokens >= 1) {
+      bucket.tokens -= 1;
+      return 0;
+    }
+    return Math.max(1, Math.ceil((1 - bucket.tokens) / this.rate / 1000));
+  }
+
+  // Forgets keys whose allowance has filled back up
+  sweep(now = Date.now()) {
+    for (const [key, bucket] of this.buckets) {
+      if (bucket.tokens + (now - bucket.at) * this.rate >= this.limit) this.buckets.delete(key);
+    }
+  }
+}
+
+// Counts failures per key in fixed windows. A key that reaches `limit` is blocked until its window ends.
+class FailureLimiter {
+  constructor(name, limit, windowMs) {
+    this.name = name;
+    this.limit = limit;
+    this.windowMs = windowMs;
+    this.entries = new Map();
+  }
+
+  // Seconds left on the key's block, or 0
+  blockedFor(key, now = Date.now()) {
+    const entry = this.entries.get(key);
+    if (!entry) return 0;
+    const left = entry.start + this.windowMs - now;
+    if (left <= 0) {
+      this.entries.delete(key);
+      return 0;
+    }
+    return entry.failures >= this.limit ? Math.ceil(left / 1000) : 0;
+  }
+
+  // Counts a failure. Returns the seconds of the block it starts, or 0.
+  fail(key, now = Date.now()) {
+    let entry = this.entries.get(key);
+    if (!entry || entry.start + this.windowMs <= now) {
+      if (!entry && this.entries.size >= MAX_KEYS) this.entries.delete(this.entries.keys().next().value);
+      entry = { start: now, failures: 0 };
+      this.entries.set(key, entry);
+    }
+    entry.failures += 1;
+    return this.blockedFor(key, now);
+  }
+
+  sweep(now = Date.now()) {
+    for (const [key, entry] of this.entries) {
+      if (entry.start + this.windowMs <= now) this.entries.delete(key);
+    }
+  }
+}
+
+// The limiters from section 3 of the SRX Web Panel spec. Each SRX router gets its own.
+function createLimiters() {
+  const limiters = {
+    login: new Limiter('srx-login', 10, 10 * MINUTE),
+    public: new Limiter('srx-public', 60, MINUTE),
+    webRead: new Limiter('srx-web-read', 120, MINUTE),
+    webWrite: new Limiter('srx-web-write', 15, MINUTE),
+    gameAuth: new FailureLimiter('srx-game-auth', 20, 10 * MINUTE),
+    gameHeartbeat: new Limiter('srx-game-heartbeat', 6, MINUTE),
+    gamePoll: new Limiter('srx-game-poll', 20, MINUTE),
+    gameWrite: new Limiter('srx-game-write', 120, MINUTE),
+    gameUniverse: new Limiter('srx-game-universe', 1200, MINUTE),
+  };
+  setInterval(() => {
+    const now = Date.now();
+    for (const limiter of Object.values(limiters)) limiter.sweep(now);
+  }, SWEEP_INTERVAL).unref();
+  return limiters;
+}
+
+// ---------- incidents ----------
+
+// Incidents seen in this process, by window key, so later hits are added up in memory and saved every 15 seconds
+const tracked = new Map();
+let newIncidents = 0;
+
+const incidentFields = (hit, at, windowKey) => ({
+  source: hit.source,
+  limiter: hit.limiter,
+  route: hit.route ?? null,
+  robloxId: hit.robloxId != null ? String(hit.robloxId) : null,
+  robloxUsername: hit.robloxUsername ?? null,
+  discordId: null,
+  universeId: hit.universeId ?? null,
+  experienceName: hit.experienceName ?? null,
+  jobId: hit.jobId ?? null,
+  ipHash: hit.ipHash ?? null,
+  firstAt: hit.firstAt ?? at,
+  details: hit.details ?? {},
+  windowKey,
+});
+
+// Counts a hit for an incident: { source, limiter, key (the offender), route, robloxId, robloxUsername, universeId,
+// experienceName, jobId, ipHash, details, hits, at, firstAt, raise }. `raise` names details that become true once any
+// hit says so. The first hit in each 10-minute window saves the incident straight away; later ones are added up.
+function recordIncident(hit) {
+  const at = hit.at ?? new Date();
+  const window = Math.floor(Date.now() / INCIDENT_WINDOW);
+  let windowKey = `${hit.source}|${hit.limiter}|${hit.key}|${window}`;
+  let entry = tracked.get(windowKey);
+  if (!entry && (newIncidents >= MAX_NEW_INCIDENTS || tracked.size >= MAX_TRACKED_INCIDENTS)) {
+    windowKey = `${hit.source}|${hit.limiter}|overflow|${window}`;
+    entry = tracked.get(windowKey);
+    hit = { source: hit.source, limiter: hit.limiter, route: hit.route, hits: hit.hits, details: { overflow: true } };
+  }
+
+  if (entry) {
+    entry.hits += hit.hits ?? 1;
+    if (at > entry.lastAt) entry.lastAt = at;
+    for (const [name, value] of Object.entries(hit.raise ?? {})) if (value) entry.raise[name] = true;
+    return;
+  }
+
+  newIncidents += 1;
+  entry = { windowKey, window, fields: incidentFields(hit, at, windowKey), saved: false, saving: true, hits: 0, lastAt: at, raise: {} };
+  tracked.set(windowKey, entry);
+  saveNewIncident(entry, hit.hits ?? 1, at);
+}
+
+async function saveNewIncident(entry, hits, at) {
+  try {
+    if (entry.fields.robloxId) entry.fields.discordId = await getLinkedDiscordId(entry.fields.robloxId).catch(() => null);
+    await SrxIncident.updateOne(
+      { windowKey: entry.windowKey },
+      { $setOnInsert: entry.fields, $inc: { hits }, $max: { lastAt: at } },
+      { upsert: true }
+    );
+    entry.saved = true;
+  } catch (err) {
+    // Tried again with the next flush
+    entry.hits += hits;
+    console.error('Saving an SRX incident failed:', err.message);
+  } finally {
+    entry.saving = false;
+  }
+}
+
+// Saves the hits counted since the last flush, and forgets windows that have ended
+async function flushIncidents() {
+  newIncidents = 0;
+  const ops = [];
+  for (const entry of tracked.values()) {
+    const raised = Object.keys(entry.raise);
+    if (entry.saving || (!entry.hits && !raised.length)) continue;
+    const filter = { windowKey: entry.windowKey };
+    if (entry.saved) {
+      const max = { lastAt: entry.lastAt };
+      for (const name of raised) max[`details.${name}`] = true;
+      ops.push({ updateOne: { filter, update: { $inc: { hits: entry.hits }, $max: max } } });
+    } else {
+      const details = { ...entry.fields.details, ...Object.fromEntries(raised.map((name) => [name, true])) };
+      ops.push({
+        updateOne: {
+          filter,
+          update: { $setOnInsert: { ...entry.fields, details }, $inc: { hits: entry.hits }, $max: { lastAt: entry.lastAt } },
+          upsert: true,
+        },
+      });
+      entry.saved = true;
+    }
+    entry.hits = 0;
+    entry.raise = {};
+  }
+
+  const window = Math.floor(Date.now() / INCIDENT_WINDOW);
+  for (const [key, entry] of tracked) {
+    if (entry.window < window && !entry.saving && !entry.hits) tracked.delete(key);
+  }
+  if (ops.length) {
+    try {
+      await SrxIncident.bulkWrite(ops, { ordered: false });
+    } catch (err) {
+      console.error('Saving SRX incidents failed:', err.message);
+    }
+  }
+}
+
+setInterval(() => flushIncidents(), FLUSH_INTERVAL).unref();
+
+// ---------- middleware helpers ----------
+
+// The route without IDs or usernames in it, like "GET /api/srx/experiences/:id/users/:query"
+function routeLabel(req) {
+  const parts = (req.originalUrl || req.url).split('?')[0].split('/');
+  const path = parts
+    .map((part, index) => {
+      if (index > 1 && parts[index - 1] === 'users' && part) return ':query';
+      return /^\d+$/.test(part) || /^[a-f0-9]{24}$/i.test(part) || /^[A-Za-z0-9{}-]{30,}$/.test(part) ? ':id' : part;
+    })
+    .join('/');
+  return `${req.method} ${path}`.slice(0, 200);
+}
+
+function waitText(seconds) {
+  if (seconds < 90) return `${seconds} seconds`;
+  return `${Math.ceil(seconds / 60)} minutes`;
+}
+
+// Answers a request that went over a limit: JSON for the APIs, a page in the website's style for pages
+function sendRateLimited(res, retryAfter, { page = false } = {}) {
+  res.set('Retry-After', String(retryAfter));
+  const message = `Too many requests. Please try again in ${waitText(retryAfter)}.`;
+  if (page) return sendPage(res, 429, { title: 'Slow Down', message, actions: '' });
+  res.status(429).json({ error: 'rate_limited', message, retryAfter });
+}
+
+// Takes a request from `key`'s allowance on `limiter`. When it's used up, answers with 429, records an incident (`incident`
+// says who and where) and returns true.
+function isRateLimited(req, res, limiter, key, incident, options) {
+  const retryAfter = limiter.take(key);
+  if (!retryAfter) return false;
+  sendRateLimited(res, retryAfter, options);
+  recordIncident({ ...incident, limiter: limiter.name, key, route: routeLabel(req), ipHash: hashIp(req.ip) });
+  return true;
+}
+
+module.exports = {
+  Limiter,
+  FailureLimiter,
+  createLimiters,
+  recordIncident,
+  flushIncidents,
+  routeLabel,
+  sendRateLimited,
+  isRateLimited,
+};

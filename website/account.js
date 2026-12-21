@@ -1,5 +1,6 @@
 // The account button in the header. Logged out, it offers logging in with Discord. Logged in, it links to your tickets
-// and logs you out, and for the owner it turns on editing the products on the home page (editor.js).
+// and logs you out, and for the owner it turns on editing the products on the home page (editor.js). Either way it links
+// to the SRX Web Panel, which has its own log-in with Roblox.
 (() => {
   const root = document.querySelector('.account');
   if (!root) return;
@@ -85,6 +86,8 @@
       menu.hidden = !open;
       button.setAttribute('aria-expanded', String(open));
     };
+    const srxLink = () =>
+      element('a', { href: '/srx', text: 'SRX Web Panel', 'aria-current': location.pathname.startsWith('/srx') && 'page' });
 
     if (user) {
       menu.append(
@@ -94,7 +97,8 @@
           avatar(user, 40),
           element('div', {}, element('strong', { text: user.displayName }), element('span', { text: `@${user.username}` }))
         ),
-        element('a', { href: '/tickets', text: 'Tickets', 'aria-current': location.pathname === '/tickets' && 'page' })
+        element('a', { href: '/tickets', text: 'Tickets', 'aria-current': location.pathname === '/tickets' && 'page' }),
+        srxLink()
       );
       if (owner) {
         const edit = element('a', { href: '/?edit=1#products', text: 'Edit products' });
@@ -117,7 +121,8 @@
     } else {
       menu.append(
         element('a', { class: 'account-login', href: `/login?next=${encodeURIComponent(here)}` }, discordLogo(), 'Log in with Discord'),
-        element('p', { class: 'account-note', text: 'See your support tickets and their transcripts.' })
+        element('p', { class: 'account-note', text: 'See your support tickets and their transcripts.' }),
+        srxLink()
       );
     }
 

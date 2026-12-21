@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SRX Web Panel | SR Studios</title>
+  <meta name="description" content="Moderate your Roblox experience from the web with the SRX Admin System.">
+  <meta name="robots" content="noindex">
+  <link rel="icon" type="image/png" href="/images/Main_Logo.png">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/srx/panel.css">
+</head>
+<body class="srx-page">
+  <header class="site-header">
+    <a class="brand" href="/">
+      <img src="/images/Main_Logo.png" alt="" width="36" height="36">
+      <span>SR Studios</span>
+    </a>
+    <nav class="site-nav" aria-label="Main">
+      <a href="/#about">About</a>
+      <a href="/#products">Products</a>
+      <a href="/#community">Community</a>
+      <div class="account">
+        <a class="account-button" href="/login" aria-label="Log in with Discord"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M12 12a5 5 0 1 0 0-10 5 5 0 0 0 0 10Zm0 2c-4.4 0-8 2.2-8 5v1a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-1c0-2.8-3.6-5-8-5Z"/></svg></a>
+      </div>
+    </nav>
+  </header>
+
+  <!-- panel.js builds the panel in here -->
+  <main class="srx" id="srx-app">
+    <div class="srx-status" role="status">
+      <span class="srx-spinner" aria-hidden="true"></span>
+      <span>Loading the SRX Web Panel…</span>
+    </div>
+    <noscript>
+      <div class="srx-card srx-notice">
+        <h1>SRX Web Panel</h1>
+        <p>The SRX Web Panel needs JavaScript. Turn it on in your browser and reload the page.</p>
+      </div>
+    </noscript>
+  </main>
+
+  <footer class="site-footer">
+    <p>© SR Studios. Not affiliated with Roblox Corporation or Discord Inc.</p>
+    <nav aria-label="Legal">
+      <a href="/privacy">Privacy Policy</a>
+      <a href="/terms">Terms of Service</a>
+      <a href="/license">Asset License</a>
+      <a href="https://discord.gg/neTcS23xh7" target="_blank" rel="noopener">Discord</a>
+      <a href="https://www.roblox.com/communities/35835030/S-R-Studios" target="_blank" rel="noopener">Roblox Group</a>
+    </nav>
+  </footer>
+
+  <script src="/account.js" defer></script>
+  <script src="/srx/panel.js" defer></script>
+</body>
+</html>
