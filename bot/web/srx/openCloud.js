@@ -1,5 +1,6 @@
 const crypto = require('node:crypto');
-const { decryptSecret, isEncryptionConfigured } = require('./crypto');
+const SrxExperience = require('../../models/SrxExperience');
+const { decryptSecret, encryptSecret, isEncryptionConfigured, openSecret, previousEncryptionSecret } = require('./crypto');
 
 const OPEN_CLOUD = 'https://apis.roblox.com';
 const TIMEOUT = 10_000;
@@ -36,7 +37,8 @@ async function openCloud(apiKey, method, path, { query, body } = {}) {
 
 const restrictionsPath = (universeId) => `/cloud/v2/universes/${universeId}/user-restrictions`;
 
-// The experience's Open Cloud key, or null if it has none or it can't be decrypted (like when srxencryptionkey changed)
+// The experience's Open Cloud key, or null if it has none or it can't be decrypted (like when srxencryptionkey changed
+// without srxencryptionkeyprevious being set to the old one)
 function openCloudKey(experience) {
   if (!experience.openCloud?.encryptedKey || !isEncryptionConfigured()) return null;
   try {
@@ -45,6 +47,57 @@ function openCloudKey(experience) {
     console.error(`The Open Cloud key of experience ${experience.universeId} couldn't be decrypted.`);
     return null;
   }
+}
+
+// Run once the database is connected. Saved Open Cloud keys that were encrypted with srxencryptionkeyprevious are
+// encrypted again with srxencryptionkey, so the previous one can be removed, and keys neither can decrypt are counted.
+// Only counts are logged, never keys. Returns { reencrypted, unreadable, remaining } (remaining: still on the old key).
+async function reencryptOpenCloudKeys() {
+  const result = { reencrypted: 0, unreadable: 0, remaining: 0 };
+  if (!isEncryptionConfigured()) return result;
+  const experiences = await SrxExperience.find(
+    { 'openCloud.encryptedKey': { $type: 'string' } },
+    { universeId: 1, 'openCloud.encryptedKey': 1 }
+  ).lean();
+
+  for (const experience of experiences) {
+    const stored = experience.openCloud.encryptedKey;
+    let opened;
+    try {
+      opened = openSecret(stored);
+    } catch {
+      result.unreadable += 1;
+      continue;
+    }
+    if (!opened.stale) continue;
+    try {
+      // Only if the owner hasn't saved another key since it was read
+      const { modifiedCount } = await SrxExperience.updateOne(
+        { _id: experience._id, 'openCloud.encryptedKey': stored },
+        { $set: { 'openCloud.encryptedKey': encryptSecret(opened.text) } }
+      );
+      result.reencrypted += modifiedCount;
+    } catch (err) {
+      result.remaining += 1;
+      console.error(`SRX Web Panel: the Open Cloud key of experience ${experience.universeId} couldn't be saved again:`, err.message);
+    }
+  }
+
+  const previous = previousEncryptionSecret();
+  if (result.reencrypted) {
+    console.log(`SRX Web Panel: ${result.reencrypted} saved Open Cloud key(s) are now encrypted with the new srxencryptionkey.`);
+  }
+  if (result.unreadable) {
+    console.warn(
+      previous
+        ? `SRX Web Panel: ${result.unreadable} saved Open Cloud key(s) can't be decrypted with srxencryptionkey or srxencryptionkeyprevious. Their experience owners have to save them again.`
+        : `SRX Web Panel: ${result.unreadable} saved Open Cloud key(s) can't be decrypted with srxencryptionkey. If it was changed, set srxencryptionkeyprevious to the old one; otherwise their experience owners have to save them again.`
+    );
+  }
+  if (previous && !result.remaining) {
+    console.log('SRX Web Panel: every readable Open Cloud key uses the new srxencryptionkey, so srxencryptionkeyprevious can be removed.');
+  }
+  return result;
 }
 
 // Bans (`active`) or unbans a user in the whole experience. `durationSeconds` null means permanent.
@@ -119,6 +172,7 @@ function parseDuration(value) {
 module.exports = {
   OpenCloudError,
   openCloudKey,
+  reencryptOpenCloudKeys,
   setGameJoinRestriction,
   listRestrictions,
   getRestriction,

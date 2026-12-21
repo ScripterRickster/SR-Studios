@@ -64,9 +64,16 @@ function main() {
   }
 
   const mongoose = require('mongoose');
+  const { reencryptOpenCloudKeys } = require('./openCloud');
   mongoose
     .connect(process.env.mongodb)
-    .then(() => console.log('MongoDB connected'))
+    .then(() => {
+      console.log('MongoDB connected');
+      // Moves Open Cloud keys saved with srxencryptionkeyprevious onto the current srxencryptionkey
+      reencryptOpenCloudKeys().catch((err) =>
+        console.error("SRX Web Panel: saved Open Cloud keys couldn't be checked:", err.message)
+      );
+    })
     .catch((err) => console.error('MongoDB error:', err.message));
   // Log errors instead of letting them crash the panel
   process.on('unhandledRejection', (err) => console.error('Unhandled promise rejection:', err));

@@ -32,9 +32,18 @@ function connectionKeyMatches(key, storedHash) {
 // Open Cloud keys can only be saved when there's a secret to encrypt them with
 const isEncryptionConfigured = () => Boolean(process.env.srxencryptionkey);
 
+// Only set while srxencryptionkey is being changed: the old one, so secrets saved with it can still be read (and get
+// encrypted again with the new one when the website starts, see reencryptOpenCloudKeys in openCloud.js)
+function previousEncryptionSecret() {
+  const previous = process.env.srxencryptionkeyprevious;
+  return previous && previous !== process.env.srxencryptionkey ? previous : null;
+}
+
+const deriveKey = (secret) => crypto.createHash('sha256').update(secret).digest();
+
 function encryptionKey() {
   if (!isEncryptionConfigured()) throw new Error('srxencryptionkey is not set');
-  return crypto.createHash('sha256').update(process.env.srxencryptionkey).digest();
+  return deriveKey(process.env.srxencryptionkey);
 }
 
 // AES-256-GCM, as "v1.<iv>.<auth tag>.<ciphertext>" in base64url
@@ -45,17 +54,32 @@ function encryptSecret(text) {
   return ['v1', ...[iv, cipher.getAuthTag(), data].map((part) => part.toString('base64url'))].join('.');
 }
 
-function decryptSecret(value) {
+// Throws when `key` isn't the one `value` was encrypted with (GCM checks it)
+function decryptWith(key, value) {
   const [version, iv, tag, data] = String(value).split('.');
   if (version !== 'v1' || !iv || !tag || data === undefined) throw new Error('Unknown encrypted value');
-  const decipher = crypto.createDecipheriv('aes-256-gcm', encryptionKey(), Buffer.from(iv, 'base64url'), {
-    authTagLength: 16,
-  });
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(iv, 'base64url'), { authTagLength: 16 });
   decipher.setAuthTag(Buffer.from(tag, 'base64url'));
   return Buffer.concat([decipher.update(Buffer.from(data, 'base64url')), decipher.final()]).toString('utf8');
 }
 
-// What's stored instead of an IP address
+// Decrypts a value from encryptSecret: with srxencryptionkey, or with srxencryptionkeyprevious for values saved before
+// it changed. `stale` is true for those, which should be encrypted again with the current key.
+function openSecret(value) {
+  const current = encryptionKey();
+  try {
+    return { text: decryptWith(current, value), stale: false };
+  } catch (err) {
+    const previous = previousEncryptionSecret();
+    if (!previous) throw err;
+    return { text: decryptWith(deriveKey(previous), value), stale: true };
+  }
+}
+
+const decryptSecret = (value) => openSecret(value).text;
+
+// What's stored instead of an IP address. Always the current key: after a leak the old one mustn't be used for new
+// hashes, as anyone with it could work out the addresses.
 const hashIp = (ip) => sha256(`${process.env.srxencryptionkey || fallbackPepper}${ip ?? ''}`).slice(0, 16);
 
 module.exports = {
@@ -66,7 +90,9 @@ module.exports = {
   connectionKeyPrefix,
   connectionKeyMatches,
   isEncryptionConfigured,
+  previousEncryptionSecret,
   encryptSecret,
   decryptSecret,
+  openSecret,
   hashIp,
 };

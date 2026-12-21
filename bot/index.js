@@ -5,6 +5,7 @@ const { Client, Collection, Events, GatewayIntentBits, REST, Routes } = require(
 const fs = require('fs');
 const mongoose = require('mongoose');
 const startWebServer = require('./web/server');
+const { reencryptOpenCloudKeys } = require('./web/srx/openCloud');
 
 const client = new Client({
   intents: [
@@ -18,7 +19,11 @@ const client = new Client({
 mongoose.connect(process.env.mongodb, {
   useNewUrlParser: true,
   useUnifiedTopology: true,
-}).then(() => console.log('MongoDB connected'))
+}).then(() => {
+  console.log('MongoDB connected');
+  // Moves Open Cloud keys saved with srxencryptionkeyprevious onto the current srxencryptionkey
+  reencryptOpenCloudKeys().catch(err => console.error("SRX Web Panel: saved Open Cloud keys couldn't be checked:", err.message));
+})
   .catch(err => console.error('MongoDB error:', err));
 
 // Command loading
