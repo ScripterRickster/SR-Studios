@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { archive } = require('../db');
 
 const RETENTION_SECONDS = 90 * 24 * 60 * 60;
 
@@ -30,4 +31,5 @@ incidentSchema.index({ lastAt: 1 }, { expireAfterSeconds: RETENTION_SECONDS });
 incidentSchema.index({ source: 1, lastAt: -1 });
 incidentSchema.index({ universeId: 1, source: 1, lastAt: -1 });
 
-module.exports = mongoose.model('srxincidents', incidentSchema);
+// Kept with the long-term history (see bot/db.js)
+module.exports = archive.model('srxincidents', incidentSchema);

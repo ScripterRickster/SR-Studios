@@ -14,6 +14,7 @@ const client = new Client({
   ],
 });
 
+// The main database. Long-term history goes to Azure DocumentDB when `azuredb` is set (see db.js).
 mongoose.connect(process.env.mongodb, {
   useNewUrlParser: true,
   useUnifiedTopology: true,

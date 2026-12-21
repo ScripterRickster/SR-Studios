@@ -5,6 +5,7 @@ const SrxStaff = require('../../models/SrxStaff');
 const SrxInfraction = require('../../models/SrxInfraction');
 const SrxAction = require('../../models/SrxAction');
 const SrxIncident = require('../../models/SrxIncident');
+const { usesArchive } = require('../../db');
 const { fromOtherSite } = require('../auth');
 const access = require('./access');
 const records = require('./records');
@@ -140,7 +141,7 @@ async function robloxBans(experience, apiKey, cursor) {
 // start with "s:".
 async function srxBans(experience, cursor) {
   const offset = (cursor.startsWith('s:') && parseInteger(cursor.slice(2), 0, 1_000_000)) || 0;
-  const rows = await SrxInfraction.aggregate([
+  const bans = SrxInfraction.aggregate([
     { $match: { universeId: experience.universeId, type: { $in: ['Ban', 'Unban'] }, deletedAt: null } },
     { $sort: { targetId: 1, time: -1 } },
     { $group: { _id: '$targetId', latest: { $first: '$$ROOT' } } },
@@ -148,7 +149,9 @@ async function srxBans(experience, cursor) {
     { $sort: { 'latest.time': -1, _id: 1 } },
     { $skip: offset },
     { $limit: BANS_PAGE + 1 },
-  ]).allowDiskUse(true);
+  ]);
+  // Azure DocumentDB always sorts in memory, so only MongoDB is asked to spill big sorts to disk
+  const rows = await (usesArchive ? bans : bans.allowDiskUse(true));
   return {
     source: 'srx',
     bans: await addBanNames(rows.slice(0, BANS_PAGE).map((row) => mirrorBan(row.latest))),

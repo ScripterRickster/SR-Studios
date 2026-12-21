@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { archive } = require('../db');
 
 // A copy of an SRX infraction (ban, unban, kick, warn, ...) from a connected experience. The game keeps the real ones in
 // its DataStore and reports them here; ones made on the website are added here first and then sent to the game.
@@ -32,4 +33,5 @@ infractionSchema.index({ universeId: 1, targetId: 1, time: -1 });
 // For the ban list worked out from the infractions
 infractionSchema.index({ universeId: 1, type: 1, targetId: 1, time: -1 });
 
-module.exports = mongoose.model('srxinfractions', infractionSchema);
+// Kept with the long-term history (see bot/db.js)
+module.exports = archive.model('srxinfractions', infractionSchema);
