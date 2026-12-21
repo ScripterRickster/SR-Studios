@@ -49,11 +49,12 @@ class Limiter {
   }
 }
 
-// Counts failures per key in fixed windows. A key that reaches `limit` is blocked until its window ends.
+// Counts failures per key in fixed windows. A key that reaches its limit is blocked until its window ends. `limitFor`
+// gives the limit for a key, when some keys allow more failures than others.
 class FailureLimiter {
-  constructor(name, limit, windowMs) {
+  constructor(name, limit, windowMs, { limitFor = () => limit } = {}) {
     this.name = name;
-    this.limit = limit;
+    this.limitFor = limitFor;
     this.windowMs = windowMs;
     this.entries = new Map();
   }
@@ -67,7 +68,7 @@ class FailureLimiter {
       this.entries.delete(key);
       return 0;
     }
-    return entry.failures >= this.limit ? Math.ceil(left / 1000) : 0;
+    return entry.failures >= this.limitFor(key) ? Math.ceil(left / 1000) : 0;
   }
 
   // Counts a failure. Returns the seconds of the block it starts, or 0.
@@ -96,7 +97,13 @@ function createLimiters() {
     public: new Limiter('srx-public', 60, MINUTE),
     webRead: new Limiter('srx-web-read', 120, MINUTE),
     webWrite: new Limiter('srx-web-write', 15, MINUTE),
-    gameAuth: new FailureLimiter('srx-game-auth', 20, 10 * MINUTE),
+    // Failed connection key checks, keyed by address and the universe the request claims to be from (see gameApi.js),
+    // so a misconfigured experience only gets itself blocked on an address other games share. Requests that don't say
+    // which universe they're from share one bucket per address, which allows more failures as all of the address's
+    // junk ends up in it.
+    gameAuth: new FailureLimiter('srx-game-auth', 20, 10 * MINUTE, {
+      limitFor: (key) => (key.endsWith(':none') ? 200 : 20),
+    }),
     gameHeartbeat: new Limiter('srx-game-heartbeat', 6, MINUTE),
     gamePoll: new Limiter('srx-game-poll', 20, MINUTE),
     gameWrite: new Limiter('srx-game-write', 120, MINUTE),
@@ -220,16 +227,23 @@ setInterval(() => flushIncidents(), FLUSH_INTERVAL).unref();
 
 // ---------- middleware helpers ----------
 
-// The route without IDs or usernames in it, like "GET /api/srx/experiences/:id/users/:query"
+// The route without IDs or usernames in it, like "GET /api/srx/experiences/:id/users/:query". Only the path counts, even
+// for requests sent with the whole URL as their target ("GET http://host/api/srx/...").
 function routeLabel(req) {
-  const parts = (req.originalUrl || req.url).split('?')[0].split('/');
-  const path = parts
+  let path = '/';
+  try {
+    path = new URL(req.originalUrl || req.url || '/', 'http://x').pathname;
+  } catch {
+    // not a URL at all
+  }
+  const parts = path.split('/');
+  const label = parts
     .map((part, index) => {
       if (index > 1 && parts[index - 1] === 'users' && part) return ':query';
       return /^\d+$/.test(part) || /^[a-f0-9]{24}$/i.test(part) || /^[A-Za-z0-9{}-]{30,}$/.test(part) ? ':id' : part;
     })
     .join('/');
-  return `${req.method} ${path}`.slice(0, 200);
+  return `${req.method} ${label}`.slice(0, 200);
 }
 
 function waitText(seconds) {

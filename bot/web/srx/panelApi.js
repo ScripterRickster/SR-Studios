@@ -299,8 +299,9 @@ function incidentPage(query, filter) {
     }));
 }
 
-// The browser API of the SRX Web Panel (section 4 of the SRX Web Panel spec), for /api/srx
-function createPanelRouter(limiters) {
+// The browser API of the SRX Web Panel (section 4 of the SRX Web Panel spec), for /api/srx. `unconnected` is the game
+// API's cache of universes that aren't connected.
+function createPanelRouter(limiters, { unconnected } = {}) {
   const router = express.Router();
 
   router.use((req, res, next) => {
@@ -439,6 +440,8 @@ function createPanelRouter(limiters) {
       if (err.code === 11000) throw new RequestError(409, 'already_connected', 'This experience is already connected.');
       throw err;
     }
+    // Its game servers may have been told it isn't connected a moment ago
+    unconnected?.delete(universeId);
     console.log(`SRX Web Panel: ${user.username} connected experience ${universeId}`);
     const icons = await orEmpty(access.getGameIcons([universeId]));
     res.status(201).json({

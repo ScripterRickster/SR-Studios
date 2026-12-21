@@ -3,6 +3,7 @@ const SrxExperience = require('../../models/SrxExperience');
 const SrxAction = require('../../models/SrxAction');
 const SrxInfraction = require('../../models/SrxInfraction');
 const { getBaseUrl } = require('../../utils/verification');
+const { createCache } = require('./access');
 const { parseConnectionKey, connectionKeyMatches, hashIp } = require('./crypto');
 const { isRateLimited, sendRateLimited, recordIncident, routeLabel } = require('./rateLimit');
 const { isObject, list, bool, parseId, parseInteger, clip, isInfractionId } = require('./validate');
@@ -15,7 +16,10 @@ const MAX_SYNCED = 200;
 const MAX_INCIDENTS = 25;
 const JOB_ID = /^[\x21-\x7e]{1,64}$/;
 const ACTION_ID = /^[a-f0-9]{24}$/i;
+const UNIVERSE_HEADER = /^\d{1,20}$/;
 const DAY_SECONDS = 24 * 60 * 60;
+// How long a universe that isn't connected is remembered as such
+const NOT_CONNECTED_TTL = 60 * 1000;
 
 // Game servers check in less often as an experience grows, to stay under the srx-game-universe limit
 const heartbeatAfter = (servers) => (servers > 300 ? 120 : 60);
@@ -27,8 +31,8 @@ const literal = (values) => Object.fromEntries(Object.entries(values).map(([key,
 const badRequest = (res, message) => res.status(400).json({ error: 'bad_request', message });
 
 // The game server API (section 2 of the SRX Web Panel spec), for /api/srx/v1/game. Game servers send their experience's
-// connection key with every request.
-function createGameRouter(limiters) {
+// connection key with every request. `unconnected` remembers universes that aren't connected (a cache from access.js).
+function createGameRouter(limiters, { unconnected = createCache(10_000) } = {}) {
   const router = express.Router();
   const json = express.json({ limit: BODY_LIMIT });
   const requireObject = (req, res, next) => (isObject(req.body) ? next() : badRequest(res, 'The request body must be a JSON object.'));
@@ -43,41 +47,49 @@ function createGameRouter(limiters) {
     jobId,
   });
 
-  const authIncident = (req, ipHash, details) => ({
+  const authIncident = (req, bucket, ipHash, details) => ({
     source: 'game-auth',
     limiter: limiters.gameAuth.name,
-    key: ipHash,
+    key: bucket,
     route: routeLabel(req),
     ipHash,
     details,
   });
 
-  // Checks the connection key. Addresses with too many failures are blocked for a while.
+  // Checks the connection key. Failures are counted per address and the universe the request claims to be from (the
+  // key's, else the X-SRX-Universe header's, else "none"), so on an address that many game servers share, a
+  // misconfigured experience can only get itself blocked.
   router.use(async (req, res, next) => {
     res.set('Cache-Control', 'no-store');
+    const key = /^Bearer\s+(\S+)$/i.exec(req.get('authorization') ?? '')?.[1];
+    const keyUniverse = parseConnectionKey(key);
+    const headerUniverse = req.get('x-srx-universe')?.trim();
+    const claimed = keyUniverse ?? (UNIVERSE_HEADER.test(headerUniverse ?? '') ? headerUniverse : 'none');
     const ipHash = hashIp(req.ip);
-    const blockedFor = limiters.gameAuth.blockedFor(ipHash);
+    const bucket = `${ipHash}:${claimed}`;
+    const blockedFor = limiters.gameAuth.blockedFor(bucket);
     if (blockedFor) {
       sendRateLimited(res, blockedFor);
-      recordIncident(authIncident(req, ipHash, { reason: 'blocked' }));
+      recordIncident(authIncident(req, bucket, ipHash, { reason: 'blocked', universe: claimed }));
       return;
     }
     const fail = (error, message) => {
-      if (limiters.gameAuth.fail(ipHash)) {
-        recordIncident(authIncident(req, ipHash, { reason: error, universe: clip(req.get('x-srx-universe') ?? '', 20) }));
-      }
+      if (limiters.gameAuth.fail(bucket)) recordIncident(authIncident(req, bucket, ipHash, { reason: error, universe: claimed }));
       res.status(401).json({ error, message });
     };
 
-    const key = /^Bearer\s+(\S+)$/i.exec(req.get('authorization') ?? '')?.[1];
-    const keyUniverse = parseConnectionKey(key);
-    const headerUniverse = req.get('x-srx-universe');
     const universeId = parseId(keyUniverse);
-    if (!universeId || (headerUniverse !== undefined && headerUniverse.trim() !== keyUniverse)) {
+    if (!universeId || (headerUniverse !== undefined && headerUniverse !== keyUniverse)) {
       return fail('invalid_key', 'The connection key is missing or invalid.');
     }
+    const notConnected = () => fail('not_connected', 'This experience is not connected to the SRX Web Panel.');
+    // Floods of requests for universes that aren't connected don't each reach the database
+    if (unconnected.peek(universeId)) return notConnected();
     const experience = await SrxExperience.findOne({ universeId }).select('-servers.players').lean();
-    if (!experience) return fail('not_connected', 'This experience is not connected to the SRX Web Panel.');
+    if (!experience) {
+      unconnected.set(universeId, true, NOT_CONNECTED_TTL);
+      return notConnected();
+    }
     if (!connectionKeyMatches(key, experience.keyHash)) return fail('invalid_key', 'The connection key is missing or invalid.');
 
     const jobId = req.get('x-srx-job');

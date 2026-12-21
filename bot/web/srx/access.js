@@ -64,7 +64,7 @@ function createCache(max) {
     return loading.get(key);
   }
 
-  return { peek, set, remember, clear: () => entries.clear() };
+  return { peek, set, remember, delete: (key) => entries.delete(key), clear: () => entries.clear() };
 }
 
 // Looks up many IDs at once. Cached ones come from `cache`; the rest are fetched `chunk` at a time by `fetchMany`, which

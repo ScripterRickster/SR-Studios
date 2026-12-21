@@ -1,5 +1,6 @@
 const path = require('node:path');
 const express = require('express');
+const { createCache } = require('./access');
 const { createSrxAuth } = require('./auth');
 const { hashIp } = require('./crypto');
 const createGameRouter = require('./gameApi');
@@ -34,10 +35,13 @@ function createSrxRouter(client) {
   const router = express.Router();
   const limiters = createLimiters();
   const auth = createSrxAuth(limiters);
+  // Universes game servers asked about that aren't connected. Connecting one takes it out straight away, as game servers
+  // stop sending requests after being told their experience isn't connected.
+  const unconnected = createCache(10_000);
 
-  router.use('/api/srx/v1/game', createGameRouter(limiters));
+  router.use('/api/srx/v1/game', createGameRouter(limiters, { unconnected }));
   router.use(auth.router);
-  router.use('/api/srx', createPanelRouter(limiters));
+  router.use('/api/srx', createPanelRouter(limiters, { unconnected }));
 
   router.get(['/srx', '/srx/admin'], (req, res) => {
     if (isRateLimited(req, res, limiters.public, hashIp(req.ip), { source: 'web' }, { page: true })) return;
