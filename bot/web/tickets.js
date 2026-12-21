@@ -2,7 +2,7 @@ const express = require('express');
 const Ticket = require('../models/Ticket');
 const { escapeHtml, truncate } = require('../utils/format');
 const { sendSitePage, sendPage } = require('./common');
-const { getSession, loginUrl } = require('./auth');
+const { getSession, loginUrl, sendConnectDiscord } = require('./auth');
 
 const PAGE_HEADERS = { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex' };
 const MAX_TICKETS = 100;
@@ -60,7 +60,8 @@ function renderPage(tickets) {
   </main>`;
 }
 
-// The /tickets page: the tickets the logged-in user opened or took part in, with links to their transcripts
+// The /tickets page: the tickets the logged-in user opened or took part in, with links to their transcripts. Tickets
+// belong to Discord accounts: the one logged in with, or the one linked to the Roblox account logged in with.
 module.exports = function createTicketsRouter(client) {
   const router = express.Router();
 
@@ -68,10 +69,12 @@ module.exports = function createTicketsRouter(client) {
     res.set(PAGE_HEADERS);
     const session = getSession(req);
     if (!session) return res.redirect(loginUrl('/tickets'));
+    if (!session.discord) return sendConnectDiscord(res, session, '/tickets');
+    const userId = session.discord.id;
 
     try {
       const tickets = await Ticket.aggregate([
-        { $match: { $or: [{ openerId: session.userId }, { 'participants.userId': session.userId }] } },
+        { $match: { $or: [{ openerId: userId }, { 'participants.userId': userId }] } },
         // MongoDB can take a minute to delete a ticket after it expires
         { $match: { $or: [{ expiresAt: null }, { expiresAt: { $gt: new Date() } }] } },
         { $sort: { openedAt: -1 } },

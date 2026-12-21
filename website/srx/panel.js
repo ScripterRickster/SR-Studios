@@ -1,7 +1,7 @@
-// The SRX Web Panel (/srx and /srx/admin). Logged out, it offers logging in with Roblox. Logged in, it lists the
-// experiences you can moderate and opens a panel for each one, in the look you picked for the in-game panel (V2 or V3)
-// with your in-game theme behind it. Everything is built with DOM methods and textContent: nothing from the server is
-// ever parsed as HTML.
+// The SRX Web Panel (/srx and /srx/admin). Logged out, it offers logging in with Roblox (or with Discord, using the
+// Roblox account linked to it). Logged in, it lists the experiences you can moderate and opens a panel for each one, in
+// the look you picked for the in-game panel (V2 or V3) with your in-game theme behind it. Everything is built with DOM
+// methods and textContent: nothing from the server is ever parsed as HTML.
 (() => {
   const app = document.getElementById('srx-app');
   if (!app) return;
@@ -13,6 +13,12 @@
   const SVG = 'http://www.w3.org/2000/svg';
   const LIMITS = { reason: 400, privateReason: 1000, message: 200 };
   const INCIDENT_SOURCES = ['web', 'web-login', 'game-api', 'game-auth', 'game-remote'];
+  const DISCORD_LOGO =
+    'M20.317 4.37a19.791 19.791 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028 14.09 14.09 0 0 0 1.226-1.994.076.076 0 0 0-.041-.106 13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.03ZM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418Zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418Z';
+  // The notice that the panel on the SR Studios website is moving to a paid service comes back this long after it's dismissed
+  const HOSTED_NOTICE_KEY = 'srx-hosted-notice-dismissed-at';
+  const HOSTED_NOTICE_FOR = 30 * 24 * 60 * 60 * 1000;
+  const SELF_HOSTING_GUIDE = 'https://github.com/ScripterRickster/SR-Studios/blob/main/SRX-SELF-HOSTING.md';
 
   // ---------- building the page ----------
 
@@ -88,6 +94,15 @@
     path.setAttribute('fill', 'currentColor');
     path.setAttribute('fill-rule', 'evenodd');
     path.setAttribute('d', 'M5.5 1.5 22.5 5.5 18.5 22.5 1.5 18.5ZM10.2 9.2 9.2 13.8 13.8 14.8 14.8 10.2Z');
+    node.append(path);
+    return node;
+  }
+
+  function discordLogo(size = 20) {
+    const node = svg({ class: 'srx-icon', viewBox: '0 0 24 24', width: size, height: size });
+    const path = document.createElementNS(SVG, 'path');
+    path.setAttribute('fill', 'currentColor');
+    path.setAttribute('d', DISCORD_LOGO);
     node.append(path);
     return node;
   }
@@ -393,9 +408,10 @@
     );
   }
 
-  // The connection key, shown once after connecting an experience or replacing its key, with the settings to paste
+  // The connection key, shown once after connecting an experience or replacing its key, with the settings to paste.
+  // BaseUrl is this website, so the snippet works for copies of the panel hosted elsewhere too.
   function showKey(key, experienceName, replaced = false) {
-    const snippet = `module.WebSettings = {\n\tEnabled = true;\n\tConnectionKey = "${key}";\n}`;
+    const snippet = `module.WebSettings = {\n\tEnabled = true;\n\tConnectionKey = "${key}";\n\tBaseUrl = "${location.origin}";\n}`;
     return openDialog({
       title: replaced ? 'Your new connection key' : `${experienceName} is connected`,
       body: [
@@ -501,6 +517,10 @@
     if (next.admin) {
       view = { kind: 'admin', scope };
       showAdmin(scope);
+    } else if (!state.me.user && state.me.primary) {
+      // Logged in with Discord, without a Roblox account linked to it
+      view = { kind: 'link', scope };
+      showLinkRoblox();
     } else if (!state.me.user) {
       view = { kind: 'login', scope };
       showLogin();
@@ -550,11 +570,17 @@
     );
   }
 
+  const currentPage = () => `${location.pathname}${location.search}`;
+
   const loginLink = (next) =>
     element('a', { class: 'srx-button srx-button-primary srx-button-large', href: `/srx/login?next=${encodeURIComponent(next)}` }, robloxLogo(), 'Log in with Roblox');
 
+  const discordLoginLink = (next) =>
+    element('a', { class: 'srx-button srx-button-discord srx-button-large', href: `/login?next=${encodeURIComponent(next)}` }, discordLogo(), 'Log in with Discord');
+
   function showLogin() {
     setTitle('Log in');
+    const { robloxLoginAvailable, discordLoginAvailable } = state.me;
     const points = [
       'Owners connect an experience once, with a key for its SRX settings.',
       'Staff get in with the rank they have in-game.',
@@ -571,13 +597,44 @@
             class: 'srx-lead',
             text: 'Moderate your Roblox experience from anywhere: look up players, ban, kick and warn them and make announcements, kept in sync with the SRX Admin System in your game.',
           }),
-          state.me.loginAvailable
-            ? loginLink(`${location.pathname}${location.search}`)
-            : alertBox("Logging in with Roblox isn't available right now. Please try again later.", 'warning'),
+          robloxLoginAvailable || discordLoginAvailable
+            ? element(
+                'div',
+                { class: 'srx-login-buttons' },
+                robloxLoginAvailable ? loginLink(currentPage()) : null,
+                discordLoginAvailable ? discordLoginLink(currentPage()) : null
+              )
+            : alertBox("Logging in isn't available right now. Please try again later.", 'warning'),
+          discordLoginAvailable ? element('p', { class: 'srx-fine', text: 'With Discord, you use the panel as the Roblox account linked to your Discord account.' }) : null,
           element('ul', { class: 'srx-login-points' }, points.map((text) => element('li', {}, icon('check', 16), element('span', { text })))),
-          element('p', { class: 'srx-fine' }, 'Logging in only shares your public Roblox profile with us. See the ', element('a', { href: '/privacy', text: 'Privacy Policy' }), '.'),
+          element(
+            'p',
+            { class: 'srx-fine' },
+            `Logging in only shares your public ${discordLoginAvailable ? 'Roblox or Discord' : 'Roblox'} profile with us. See the `,
+            element('a', { href: '/privacy', text: 'Privacy Policy' }),
+            '.'
+          ),
           state.me.siteOwner ? element('p', { class: 'srx-fine' }, appLink('/srx/admin', { text: 'Open the incident log' })) : null
         )
+      )
+    );
+  }
+
+  // Logged in with a Discord account that has no Roblox account linked to it
+  function showLinkRoblox() {
+    setTitle('Link your Roblox account');
+    const { discord, robloxLoginAvailable } = state.me;
+    const here = encodeURIComponent(currentPage());
+    show(
+      notice(
+        'users',
+        'Link your Roblox account',
+        `You're logged in with Discord${discord ? ` as @${discord.username}` : ''}, but no Roblox account is linked to it. The SRX Web Panel works with Roblox accounts: link yours, or log in with Roblox instead.`,
+        robloxLoginAvailable
+          ? element('a', { class: 'srx-button srx-button-primary', href: `/account/link/roblox?next=${here}` }, robloxLogo(), 'Link Roblox account')
+          : alertBox("Linking a Roblox account isn't available right now. Please try again later.", 'warning'),
+        robloxLoginAvailable ? element('a', { class: 'srx-button', href: `/srx/login?next=${here}`, text: 'Log in with Roblox instead' }) : null,
+        logoutButton()
       )
     );
   }
@@ -595,6 +652,29 @@
     );
   }
 
+  // The Discord account of the log-in, shown under the Roblox one
+  function discordLine() {
+    const { discord, accountPages } = state.me;
+    if (!discord || !accountPages) return null;
+    return element('span', { class: 'srx-user-discord', title: 'Your Discord account' }, discordLogo(14), `@${discord.username}`);
+  }
+
+  // For people who logged in with Roblox and have no Discord account linked
+  function connectDiscordLink() {
+    const { discord, primary, accountPages, discordLoginAvailable } = state.me;
+    if (discord || primary !== 'roblox' || !accountPages || !discordLoginAvailable) return null;
+    return element(
+      'a',
+      {
+        class: 'srx-button srx-button-small srx-button-discord',
+        href: `/account/link/discord?next=${encodeURIComponent(currentPage())}`,
+        title: 'Link your Discord account to see your tickets and to log in with Discord too',
+      },
+      discordLogo(16),
+      'Connect Discord'
+    );
+  }
+
   // The header above the experience list and the incident log
   function pageHeader(title, subtitle, ...actions) {
     return element(
@@ -606,7 +686,12 @@
         element('img', { class: 'srx-logo', src: '/images/products/srx-admin-system.webp', alt: '', width: 52, height: 52 }),
         element('div', {}, element('h1', { tabindex: '-1', text: title }), subtitle ? element('p', { class: 'srx-muted', text: subtitle }) : null)
       ),
-      element('div', { class: 'srx-page-actions' }, actions, state.me.user ? [userCard(state.me.user), logoutButton()] : null)
+      element(
+        'div',
+        { class: 'srx-page-actions' },
+        actions,
+        state.me.user ? [userCard(state.me.user, discordLine()), connectDiscordLink(), logoutButton()] : null
+      )
     );
   }
 
@@ -739,7 +824,7 @@
           'No access',
           'The incident log is only for the owner of this website.',
           appLink('/srx', { class: 'srx-button' }, icon('back', 16), 'SRX Web Panel'),
-          !state.me.user && state.me.loginAvailable ? loginLink('/srx/admin') : null
+          !state.me.primary && state.me.robloxLoginAvailable ? loginLink('/srx/admin') : null
         )
       );
       return;
@@ -1800,6 +1885,48 @@
 
   // ---------- starting up ----------
 
+  let hostedNoticeShown = false;
+
+  // Only on the SR Studios website: the panel there is moving to a paid service. Dismissing it hides it for 30 days.
+  function showHostedNotice() {
+    if (!state.me.hostedNotice || hostedNoticeShown) return;
+    hostedNoticeShown = true;
+    let dismissedAt = 0;
+    try {
+      dismissedAt = Number(localStorage.getItem(HOSTED_NOTICE_KEY)) || 0;
+    } catch {
+      // Storage is blocked, so it can't be dismissed for long
+    }
+    if (Date.now() - dismissedAt < HOSTED_NOTICE_FOR) return;
+
+    const close = element('button', { type: 'button', class: 'srx-hosted-close', 'aria-label': 'Dismiss this notice' }, icon('close', 16));
+    const notice = element(
+      'aside',
+      { class: 'srx-hosted', 'aria-label': 'About the SRX Web Panel on this website' },
+      icon('alert', 18),
+      element(
+        'p',
+        {},
+        element('strong', { text: 'Heads up: ' }),
+        'the SRX Web Panel on the SR Studios website runs on free hosting and database tiers. Once their free usage limits run out, the web panel will be removed from this website and offered as a paid service instead. You can already ',
+        element('a', { href: SELF_HOSTING_GUIDE, target: '_blank', rel: 'noopener', text: 'host your own copy' }),
+        ' for free.'
+      ),
+      close
+    );
+    close.addEventListener('click', () => {
+      try {
+        localStorage.setItem(HOSTED_NOTICE_KEY, String(Date.now()));
+      } catch {
+        // It just shows again next time
+      }
+      notice.remove();
+      // Focus would otherwise drop back to the top of the page
+      app.querySelector('h1')?.focus({ preventScroll: true });
+    });
+    app.before(notice);
+  }
+
   async function start() {
     try {
       state.me = await api('/me');
@@ -1807,6 +1934,7 @@
       fill(app, shell(errorCard(err, start)));
       return;
     }
+    showHostedNotice();
     render();
   }
 

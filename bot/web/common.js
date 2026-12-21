@@ -38,14 +38,16 @@ async function getWithToken(url, accessToken) {
   return res.json();
 }
 
-function discordAuthorizeUrl(state) {
+// `prompt: 'consent'` shows Discord's authorization screen even to people who authorized the app before, so they can
+// switch to another account there
+function discordAuthorizeUrl(state, prompt = 'none') {
   const params = new URLSearchParams({
     client_id: process.env.botclientid,
     response_type: 'code',
     redirect_uri: discordRedirectUri(),
     scope: 'identify',
     state,
-    prompt: 'none',
+    prompt,
   });
   return `https://discord.com/oauth2/authorize?${params}`;
 }

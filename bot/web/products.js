@@ -217,7 +217,7 @@ function createProductsRouter() {
         { upsert: true, new: true, lean: true }
       );
       current = { version: saved.version, groups: saved.groups };
-      console.log(`Website products saved by ${res.locals.session.username} (version ${saved.version})`);
+      console.log(`Website products saved by ${res.locals.owner.username} (version ${saved.version})`);
       res.json(current);
     } catch (err) {
       // Another version is saved, so the upsert tried to add a second copy

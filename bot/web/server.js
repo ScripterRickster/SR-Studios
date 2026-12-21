@@ -4,9 +4,11 @@ const createVerificationRouter = require("./verification");
 const createTranscriptRouter = require("./transcripts");
 const createTicketsRouter = require("./tickets");
 const { createAuthRouter } = require("./auth");
+const { createAccountRouter } = require("./account");
 const { createProductsRouter, sendHomePage, loadProducts } = require("./products");
 const { createSrxRouter } = require("./srx");
 const { DISCORD_CALLBACK_PATH } = require("./common");
+const { ROBLOX_CALLBACK_PATH, isRobloxLoginConfigured } = require("./oauth");
 const {
   isVerificationConfigured,
   isDiscordLoginConfigured,
@@ -18,15 +20,23 @@ const WEBSITE_DIR = path.join(__dirname, "..", "..", "website");
 function startWebServer(client) {
   const server = express();
   server.disable("x-powered-by");
-  // Render sits behind one proxy, so this makes req.ip the visitor's address (for the SRX Web Panel's rate limits)
+  // Render sits behind one proxy, so this makes req.ip the visitor's address (for the rate limits)
   server.set("trust proxy", 1);
 
   // The home page, with the products filled in from the database
   server.get(["/", "/index", "/index.html"], sendHomePage);
   loadProducts();
 
-  // The SRX Web Panel (/srx) and its APIs. Before the website's files, so /srx isn't redirected to /srx/.
-  const srx = createSrxRouter(client);
+  // The SRX Web Panel (/srx) and its APIs, with the notice that it's moving to a paid service here
+  const srx = createSrxRouter(client, { hostedNotice: true });
+  // Logging in to the website with Discord or Roblox, and linking the two accounts (/account). They share the SRX Web
+  // Panel's log-in rate limit.
+  const auth = createAuthRouter(client, { loginLimited: srx.loginLimited });
+  const account = createAccountRouter(client, { loginLimited: srx.loginLimited });
+
+  // Keeps each log-in's linked account up to date for everything below
+  server.use(auth.refreshLinkedAccounts);
+  // Before the website's files, so /srx isn't redirected to /srx/
   server.use(srx.router);
 
   // web stuff (/privacy, /terms, styles, scripts, ...)
@@ -47,25 +57,21 @@ function startWebServer(client) {
   // The products on the home page, which the owner can edit on the website
   server.use("/api/products", createProductsRouter());
 
-  // Logging in to the website with Discord, for the tickets page, ticket transcripts and editing the products
+  // Log-ins and account links come back to verification's callbacks, so they're picked out before verification
   if (isDiscordLoginConfigured()) {
-    const auth = createAuthRouter();
-    // Log-ins come back to verification's Discord callback, so they're picked out before verification
-    server.get(DISCORD_CALLBACK_PATH, auth.signInCallback);
-    server.use(auth.router);
-    server.use("/transcripts", createTranscriptRouter());
-    server.use("/tickets", createTicketsRouter(client));
+    server.get(DISCORD_CALLBACK_PATH, auth.discordCallback, account.discordCallback);
   } else {
-    server.get("/api/me", (req, res) => res.json({ loginAvailable: false, user: null, owner: false }));
-    console.warn("Logging in to the website (tickets, transcripts and editing products) needs publicurl, botclientid and botclientsecret.");
+    console.warn("Logging in to the website with Discord needs publicurl, botclientid and botclientsecret.");
   }
-
-  // Logging in to the SRX Web Panel comes back to verification's Roblox callback, so those log-ins are picked out first
-  if (srx.robloxCallback) {
-    server.get("/verify/roblox/callback", srx.robloxCallback);
+  if (isRobloxLoginConfigured()) {
+    server.get(ROBLOX_CALLBACK_PATH, auth.robloxCallback, account.robloxCallback);
   } else {
-    console.warn("Logging in to the SRX Web Panel needs publicurl, robloxclientid and robloxclientsecret.");
+    console.warn("Logging in to the website (and the SRX Web Panel) with Roblox needs publicurl, robloxclientid and robloxclientsecret.");
   }
+  server.use(auth.router);
+  server.use(account.router);
+  server.use("/transcripts", createTranscriptRouter());
+  server.use("/tickets", createTicketsRouter(client));
 
   // Discord <-> Roblox OAuth verification
   if (isVerificationConfigured()) {

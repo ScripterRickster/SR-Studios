@@ -1115,6 +1115,87 @@ textarea.srx-input {
   margin: 0;
 }
 
+.srx-button-discord {
+  border-color: transparent;
+  background: #5865f2;
+  color: #fff;
+}
+
+.srx-button-discord:hover {
+  background: #4752c4;
+  color: #fff;
+}
+
+.srx-login-buttons {
+  display: grid;
+  gap: 0.6rem;
+  width: 100%;
+  max-width: 320px;
+}
+
+.srx-user-discord {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+/* Only on the SR Studios website: the notice that the panel there is moving to a paid service */
+.srx-hosted {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  width: calc(100% - 2 * clamp(0.75rem, 3vw, 2rem));
+  max-width: calc(1440px - 2 * clamp(0.75rem, 3vw, 2rem));
+  margin: 1.25rem auto 0;
+  padding: 0.8rem 1rem;
+  border: 1px solid rgba(255, 176, 32, 0.45);
+  border-radius: 12px;
+  background: rgba(255, 176, 32, 0.1);
+  color: #ffe2a8;
+  font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  font-size: 0.92rem;
+  line-height: 1.5;
+}
+
+.srx-hosted > .srx-icon {
+  margin-top: 0.15rem;
+  color: #ffb020;
+}
+
+.srx-hosted p {
+  flex: 1;
+  margin: 0;
+}
+
+.srx-hosted a {
+  color: #fff;
+  font-weight: 600;
+}
+
+.srx-hosted-close {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  margin: -0.3rem -0.4rem -0.3rem 0;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+
+.srx-hosted-close:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.srx-hosted :focus-visible {
+  outline: 2px solid #2b7bff;
+  outline-offset: 2px;
+}
+
 .srx-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));

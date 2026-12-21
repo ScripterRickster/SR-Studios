@@ -28,13 +28,15 @@ const PAGE_HEADERS = {
   ].join('; '),
 };
 
-// The SRX Web Panel: its pages (/srx and /srx/admin), logging in with Roblox, the browser API (/api/srx) and the game
-// server API (/api/srx/v1/game). `robloxCallback` is for log-ins coming back to /verify/roblox/callback, and is null
-// when logging in with Roblox isn't set up. None of it needs the Discord client, so it works before the bot is ready.
-function createSrxRouter(client) {
+// The SRX Web Panel: its pages (/srx and /srx/admin), /srx/login and /srx/logout, the browser API (/api/srx) and the game
+// server API (/api/srx/v1/game). People log in with the website's log-in (auth.js), so the website's auth router has to
+// be mounted too, with `loginLimited(req, res)` (the panel's log-in rate limit). None of it needs the Discord client, so
+// it works before the bot is ready. `hostedNotice` shows the notice that the panel on the SR Studios website is moving
+// to a paid service, which copies hosted by others (standalone.js) don't show.
+function createSrxRouter(client, { hostedNotice = false } = {}) {
   const router = express.Router();
   const limiters = createLimiters();
-  const auth = createSrxAuth(limiters);
+  const auth = createSrxAuth(limiters, { hostedNotice });
   // Universes game servers asked about that aren't connected. Connecting one takes it out straight away, as game servers
   // stop sending requests after being told their experience isn't connected.
   const unconnected = createCache(10_000);
@@ -51,7 +53,7 @@ function createSrxRouter(client) {
     res.set(PAGE_HEADERS).sendFile('index.html', { root: PANEL_DIR });
   });
 
-  return { router, robloxCallback: auth.robloxCallback };
+  return { router, loginLimited: auth.loginLimited };
 }
 
 module.exports = { createSrxRouter };
