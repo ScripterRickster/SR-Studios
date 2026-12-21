@@ -13,6 +13,10 @@ const OWNER_RANK = { id: 999, name: 'Owner', colour: null, canUsePanel: true, is
 const MAX_CANDIDATES = 200;
 // Groups whose games are offered for connecting
 const MAX_OWNED_GROUPS = 25;
+// How long a staff record can give someone a rank after the game last reported them. Games report staff while they're
+// in a server, so an older record may belong to someone who was demoted or left the group while away; it no longer
+// counts, and they get what their rank binds give them.
+const STAFF_RECORD_TRUST = 14 * DAY;
 // Roblox's image CDN. Image URLs from anywhere else are dropped.
 const ROBLOX_IMAGE = /^https:\/\/[a-z0-9.-]+\.rbxcdn\.com\/[^\s"'()\\<>]+$/i;
 
@@ -315,9 +319,11 @@ async function isExperienceOwner(experience, userId) {
 }
 
 // The rank from a staff record, if it can be trusted. Records from before the game's settings last changed may be out
-// of date (like after a demotion), so they wait until the game reports the staff member again.
-function staffRank(experience, staff) {
+// of date (like after a demotion), so they wait until the game reports the staff member again. Records the game hasn't
+// confirmed for STAFF_RECORD_TRUST don't count either.
+function staffRank(experience, staff, now = Date.now()) {
   if (!staff || !Number.isInteger(staff.rankId)) return null;
+  if (!(new Date(staff.lastSeenAt).getTime() > now - STAFF_RECORD_TRUST)) return null;
   if (experience.configUpdatedAt && !(staff.lastSeenAt >= experience.configUpdatedAt)) return null;
   if (!experience.config) {
     return { id: staff.rankId, name: staff.rankName, colour: staff.rankColour, canUsePanel: Boolean(staff.canUsePanel), isStaff: Boolean(staff.isStaff) };
@@ -449,6 +455,7 @@ async function findConnectableExperiences(user, ownedGroups, groupRoles) {
 module.exports = {
   RobloxApiError,
   OWNER_RANK,
+  STAFF_RECORD_TRUST,
   createCache,
   getUniverse,
   getUniverses,

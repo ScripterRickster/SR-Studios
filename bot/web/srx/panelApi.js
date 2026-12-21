@@ -302,9 +302,9 @@ function incidentPage(query, filter) {
     }));
 }
 
-// The browser API of the SRX Web Panel (section 4 of the SRX Web Panel spec), for /api/srx. `unconnected` is the game
-// API's cache of universes that aren't connected.
-function createPanelRouter(limiters, { unconnected } = {}) {
+// The browser API of the SRX Web Panel (section 4 of the SRX Web Panel spec), for /api/srx. `unconnected` and
+// `keyHashes` are the game API's caches of universes that aren't connected and of connection key hashes.
+function createPanelRouter(limiters, { unconnected, keyHashes } = {}) {
   const router = express.Router();
 
   router.use((req, res, next) => {
@@ -443,8 +443,9 @@ function createPanelRouter(limiters, { unconnected } = {}) {
       if (err.code === 11000) throw new RequestError(409, 'already_connected', 'This experience is already connected.');
       throw err;
     }
-    // Its game servers may have been told it isn't connected a moment ago
+    // Its game servers may have been told it isn't connected a moment ago (or had a key from an earlier connection)
     unconnected?.delete(universeId);
+    keyHashes?.delete(universeId);
     console.log(`SRX Web Panel: ${user.username} connected experience ${universeId}`);
     const icons = await orEmpty(access.getGameIcons([universeId]));
     res.status(201).json({
@@ -713,6 +714,7 @@ function createPanelRouter(limiters, { unconnected } = {}) {
       { _id: experience._id },
       { $set: { keyHash: hashConnectionKey(key), keyPrefix: connectionKeyPrefix(key), keyRotatedAt: new Date() } }
     );
+    keyHashes?.delete(experience.universeId);
     console.log(`SRX Web Panel: ${user.username} replaced the connection key of experience ${experience.universeId}`);
     res.json({ key, keyPrefix: connectionKeyPrefix(key) });
   });
@@ -722,6 +724,7 @@ function createPanelRouter(limiters, { unconnected } = {}) {
     const { experience, user } = res.locals;
     const { universeId } = experience;
     await SrxExperience.deleteOne({ _id: experience._id });
+    keyHashes?.delete(universeId);
     await Promise.all([
       SrxStaff.deleteMany({ universeId }),
       SrxAction.deleteMany({ universeId, status: { $in: ['pending', 'claimed'] } }),

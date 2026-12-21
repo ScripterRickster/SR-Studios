@@ -1,11 +1,10 @@
 const express = require('express');
 const SrxExperience = require('../../models/SrxExperience');
 const SrxAction = require('../../models/SrxAction');
-const SrxInfraction = require('../../models/SrxInfraction');
 const { getBaseUrl } = require('../../utils/verification');
 const { createCache } = require('./access');
 const { parseConnectionKey, connectionKeyMatches, hashIp } = require('./crypto');
-const { isRateLimited, sendRateLimited, recordIncident, routeLabel } = require('./rateLimit');
+const { isRateLimited, sendRateLimited, recordIncident, routeLabel, takeAll } = require('./rateLimit');
 const { isObject, list, bool, parseId, parseInteger, clip, isInfractionId } = require('./validate');
 const records = require('./records');
 
@@ -13,6 +12,12 @@ const BODY_LIMIT = '256kb';
 const MAX_SERVERS = 2000;
 const MAX_EVENTS = 50;
 const MAX_SYNCED = 200;
+// Rows one request can write: infractions (from all of its events together), staff records, and staff records taken
+// off. Past these, the first ones are saved and the answer says what was left out, as a request turned away would only
+// be sent again.
+const MAX_INFRACTION_ROWS = 500;
+const MAX_STAFF = 200;
+const MAX_REMOVED = 1000;
 const MAX_INCIDENTS = 25;
 const JOB_ID = /^[\x21-\x7e]{1,64}$/;
 const ACTION_ID = /^[a-f0-9]{24}$/i;
@@ -20,6 +25,11 @@ const UNIVERSE_HEADER = /^\d{1,20}$/;
 const DAY_SECONDS = 24 * 60 * 60;
 // How long a universe that isn't connected is remembered as such
 const NOT_CONNECTED_TTL = 60 * 1000;
+// How long a connected universe's key hash is remembered, so floods of wrong keys don't each reach the database
+const KEY_HASH_TTL = 60 * 1000;
+// Incidents for requests that went over the row limits per request, or the rows an experience can store
+const BATCH_LIMIT = 'srx-game-batch';
+const STORED_LIMIT = 'srx-game-stored';
 
 // Game servers check in less often as an experience grows, to stay under the srx-game-universe limit
 const heartbeatAfter = (servers) => (servers > 300 ? 120 : 60);
@@ -30,9 +40,13 @@ const literal = (values) => Object.fromEntries(Object.entries(values).map(([key,
 
 const badRequest = (res, message) => res.status(400).json({ error: 'bad_request', message });
 
+// How many items of a list sent by a game server are past `max`
+const excess = (value, max) => (Array.isArray(value) ? Math.max(0, value.length - max) : 0);
+
 // The game server API (section 2 of the SRX Web Panel spec), for /api/srx/v1/game. Game servers send their experience's
-// connection key with every request. `unconnected` remembers universes that aren't connected (a cache from access.js).
-function createGameRouter(limiters, { unconnected = createCache(10_000) } = {}) {
+// connection key with every request. `unconnected` remembers universes that aren't connected, and `keyHashes` the key
+// hashes of ones that are (caches from access.js).
+function createGameRouter(limiters, { unconnected = createCache(10_000), keyHashes = createCache(10_000) } = {}) {
   const router = express.Router();
   const json = express.json({ limit: BODY_LIMIT });
   const requireObject = (req, res, next) => (isObject(req.body) ? next() : badRequest(res, 'The request body must be a JSON object.'));
@@ -56,9 +70,10 @@ function createGameRouter(limiters, { unconnected = createCache(10_000) } = {}) 
     details,
   });
 
-  // Checks the connection key. Failures are counted per address and the universe the request claims to be from (the
-  // key's, else the X-SRX-Universe header's, else "none"), so on an address that many game servers share, a
-  // misconfigured experience can only get itself blocked.
+  // Checks the connection key. The right key always gets through. Failures are counted per address and the universe the
+  // request claims to be from (the key's, else the X-SRX-Universe header's, else "none"); past the limit, failing
+  // requests are cut short with a 429. So bad keys sent in an experience's name can't lock its own servers out, even on
+  // an address they share.
   router.use(async (req, res, next) => {
     res.set('Cache-Control', 'no-store');
     const key = /^Bearer\s+(\S+)$/i.exec(req.get('authorization') ?? '')?.[1];
@@ -67,30 +82,33 @@ function createGameRouter(limiters, { unconnected = createCache(10_000) } = {}) 
     const claimed = keyUniverse ?? (UNIVERSE_HEADER.test(headerUniverse ?? '') ? headerUniverse : 'none');
     const ipHash = hashIp(req.ip);
     const bucket = `${ipHash}:${claimed}`;
-    const blockedFor = limiters.gameAuth.blockedFor(bucket);
-    if (blockedFor) {
-      sendRateLimited(res, blockedFor);
-      recordIncident(authIncident(req, bucket, ipHash, { reason: 'blocked', universe: claimed }));
-      return;
-    }
     const fail = (error, message) => {
+      const blockedFor = limiters.gameAuth.blockedFor(bucket);
+      if (blockedFor) {
+        sendRateLimited(res, blockedFor);
+        recordIncident(authIncident(req, bucket, ipHash, { reason: 'blocked', universe: claimed }));
+        return;
+      }
       if (limiters.gameAuth.fail(bucket)) recordIncident(authIncident(req, bucket, ipHash, { reason: error, universe: claimed }));
       res.status(401).json({ error, message });
     };
+    const invalidKey = () => fail('invalid_key', 'The connection key is missing or invalid.');
 
     const universeId = parseId(keyUniverse);
-    if (!universeId || (headerUniverse !== undefined && headerUniverse !== keyUniverse)) {
-      return fail('invalid_key', 'The connection key is missing or invalid.');
-    }
+    if (!universeId || (headerUniverse !== undefined && headerUniverse !== keyUniverse)) return invalidKey();
     const notConnected = () => fail('not_connected', 'This experience is not connected to the SRX Web Panel.');
-    // Floods of requests for universes that aren't connected don't each reach the database
+    // Floods of requests for universes that aren't connected, or with the wrong key, don't each reach the database
     if (unconnected.peek(universeId)) return notConnected();
+    const knownHash = keyHashes.peek(universeId);
+    if (knownHash && !connectionKeyMatches(key, knownHash.value)) return invalidKey();
     const experience = await SrxExperience.findOne({ universeId }).select('-servers.players').lean();
     if (!experience) {
+      keyHashes.delete(universeId);
       unconnected.set(universeId, true, NOT_CONNECTED_TTL);
       return notConnected();
     }
-    if (!connectionKeyMatches(key, experience.keyHash)) return fail('invalid_key', 'The connection key is missing or invalid.');
+    keyHashes.set(universeId, experience.keyHash, KEY_HASH_TTL);
+    if (!connectionKeyMatches(key, experience.keyHash)) return invalidKey();
 
     const jobId = req.get('x-srx-job');
     if (typeof jobId !== 'string' || !JOB_ID.test(jobId)) return badRequest(res, 'X-SRX-Job is missing or invalid.');
@@ -110,6 +128,42 @@ function createGameRouter(limiters, { unconnected = createCache(10_000) } = {}) 
     if (!isRateLimited(req, res, limiter, `${req.srx.universeId}:${req.srx.jobId}`, gameIncident(req.srx))) next();
   };
 
+  // Records an incident for a game server going over one of the row limits
+  const rowIncident = (req, limiter, details) =>
+    recordIncident({
+      ...gameIncident(req.srx),
+      limiter,
+      key: String(req.srx.universeId),
+      route: routeLabel(req),
+      ipHash: hashIp(req.ip),
+      details,
+    });
+
+  // Takes `rows` from the experience's row allowance and everyone's (srx-game-rows and srx-game-rows-all), if both have
+  // them. Returns 0, or how many seconds to wait (after recording an incident).
+  const takeRows = (req, rows) => {
+    if (!rows) return 0;
+    const short = takeAll([[limiters.gameRows, String(req.srx.universeId)], [limiters.gameRowsAll, 'all']], rows);
+    if (!short) return 0;
+    rowIncident(req, short.limiter.name, { rows });
+    return short.retryAfter;
+  };
+
+  // What was left out of a staff update, for the answer (with an incident for each limit that left something out)
+  const staffLimits = (req, { staff, removed, deferred = 0, full }) => {
+    const answer = {};
+    const overStaff = excess(staff, MAX_STAFF);
+    const overRemoved = excess(removed, MAX_REMOVED);
+    if (overStaff + deferred) answer.skippedStaff = overStaff + deferred;
+    if (overRemoved) answer.skippedRemoved = overRemoved;
+    if (overStaff || overRemoved) rowIncident(req, BATCH_LIMIT, { skippedStaff: overStaff, skippedRemoved: overRemoved });
+    if (full) {
+      answer.storageFull = true;
+      rowIncident(req, STORED_LIMIT, { rows: 'staff', limit: records.MAX_STORED.staff });
+    }
+    return answer;
+  };
+
   router.post('/heartbeat', limit(limiters.gameHeartbeat), json, requireObject, async (req, res) => {
     const { experience, universeId, jobId } = req.srx;
     const body = req.body;
@@ -117,6 +171,8 @@ function createGameRouter(limiters, { unconnected = createCache(10_000) } = {}) 
     const info = isObject(body.server) ? body.server : {};
     const players = [...new Set(list(body.players, 1000).map(parseId).filter(Boolean))].slice(0, 700);
     const closing = bool(info.closing);
+    const configHash = clip(body.configHash, 128);
+    const config = isObject(body.config) ? records.cleanConfig(body.config) : null;
     const server = {
       jobId,
       placeId: parseId(info.placeId) ?? req.srx.placeId,
@@ -127,16 +183,23 @@ function createGameRouter(limiters, { unconnected = createCache(10_000) } = {}) 
       version: clip(info.version, 32) || req.srx.version,
       panelVersion: clip(info.panelVersion, 8),
       players,
+      configHash,
       lastSeen: now,
     };
-    const configHash = clip(body.configHash, 128);
-    const config = isObject(body.config) ? records.cleanConfig(body.config) : null;
+    const otherServers = records.freshServers(experience, now.getTime()).filter((other) => other.jobId !== jobId);
+    // New settings replace the stored ones, but ones seen lately don't while other servers run the stored ones
+    const configWanted = records.configWanted(experience, configHash, otherServers);
 
     const set = { lastHeartbeatAt: now };
     if (server.version) set.version = server.version;
-    if (config) {
-      Object.assign(set, { config, configHash, ...records.configIndex(config) });
-      if (!experience.config || experience.configHash !== configHash) set.configUpdatedAt = now;
+    if (configWanted && config) {
+      Object.assign(set, {
+        config,
+        configHash,
+        configUpdatedAt: now,
+        configHashes: records.rememberConfigHash(experience, configHash, now),
+        ...records.configIndex(config),
+      });
     }
     // This server's entry is replaced (or removed when it's closing), and servers that stopped checking in are dropped
     const cutoff = new Date(now.getTime() - records.SERVER_TIMEOUT);
@@ -151,27 +214,35 @@ function createGameRouter(limiters, { unconnected = createCache(10_000) } = {}) 
     await SrxExperience.collection.updateOne({ _id: experience._id }, [
       { $set: { servers: { $slice: [servers, -MAX_SERVERS] }, ...literal(set) } },
     ]);
-    await records.saveStaff(universeId, records.cleanStaffList(body.staff), [], now);
 
-    const hasConfig = Boolean(config || experience.config);
-    const storedHash = config ? configHash : experience.configHash;
-    const activeServers =
-      records.freshServers(experience, now.getTime()).filter((other) => other.jobId !== jobId).length + (closing ? 0 : 1);
+    // Staff come with every heartbeat, so when the row allowances are used up they're saved with a later one. Players
+    // who are no longer staff are still taken off.
+    const staff = records.cleanStaffList(body.staff, MAX_STAFF);
+    const upserts = staff.filter(records.isStaffEntry).length;
+    const deferred = upserts && takeRows(req, upserts) ? upserts : 0;
+    const { full } = await records.saveStaff(universeId, deferred ? staff.filter((entry) => !records.isStaffEntry(entry)) : staff, [], now);
+
+    const activeServers = otherServers.length + (closing ? 0 : 1);
     res.json({
       ok: true,
       experience: { universeId, name: experience.name ?? '' },
-      configNeeded: !hasConfig || storedHash !== configHash,
+      configNeeded: configWanted && !config,
       pendingActions: await SrxAction.countDocuments(records.claimableFilter(universeId, now)),
       heartbeatAfter: heartbeatAfter(activeServers),
       pollAfter: pollAfter(activeServers),
       web: { url: `${getBaseUrl() || `${req.protocol}://${req.get('host')}`}/srx` },
+      ...staffLimits(req, { staff: body.staff, deferred, full }),
     });
   });
 
   router.post('/staff', limit(limiters.gameWrite), json, requireObject, async (req, res) => {
-    const removed = [...new Set(list(req.body.removed, 1000).map(parseId).filter(Boolean))];
-    await records.saveStaff(req.srx.universeId, records.cleanStaffList(req.body.staff), removed, new Date());
-    res.json({ ok: true });
+    const { universeId } = req.srx;
+    const staff = records.cleanStaffList(req.body.staff, MAX_STAFF);
+    const removed = [...new Set(list(req.body.removed, MAX_REMOVED).map(parseId).filter(Boolean))];
+    const retryAfter = takeRows(req, staff.filter(records.isStaffEntry).length);
+    if (retryAfter) return sendRateLimited(res, retryAfter);
+    const { full } = await records.saveStaff(universeId, staff, removed, new Date());
+    res.json({ ok: true, ...staffLimits(req, { staff: req.body.staff, removed: req.body.removed, full }) });
   });
 
   router.post('/infractions', limit(limiters.gameWrite), json, requireObject, async (req, res) => {
@@ -183,29 +254,31 @@ function createGameRouter(limiters, { unconnected = createCache(10_000) } = {}) 
       return badRequest(res, `At most ${MAX_SYNCED} infractions can be synced at once.`);
     }
 
+    // Whole events are taken, in order, while their rows fit
     const now = new Date();
-    const ops = [];
-    for (const event of events) {
-      const targetId = parseId(event?.targetId);
-      if (!targetId) continue;
-      if (event.op === 'create') {
-        const item = records.cleanInfraction(event.infraction);
-        if (item) ops.push(records.infractionUpsert(universeId, targetId, item, now));
-      } else if (event.op === 'sync') {
-        for (const item of list(event.infractions, MAX_SYNCED).map((infraction) => records.cleanInfraction(infraction))) {
-          if (item) ops.push(records.infractionUpsert(universeId, targetId, item, now));
-        }
-      } else if (event.op === 'delete' && isInfractionId(event.infractionId)) {
-        ops.push({
-          updateOne: {
-            filter: { universeId, infractionId: event.infractionId, deletedAt: null },
-            update: { $set: { deletedAt: now, deletedBy: parseId(event.staffId) } },
-          },
-        });
-      }
+    const eventRows = events.map((event) => infractionWrites(universeId, event, now));
+    let processed = 0;
+    let rows = 0;
+    while (processed < eventRows.length && rows + eventRows[processed].length <= MAX_INFRACTION_ROWS) {
+      rows += eventRows[processed].length;
+      processed += 1;
     }
-    if (ops.length) await SrxInfraction.bulkWrite(ops, { ordered: false }).catch(records.ignoreDuplicates);
-    res.json({ ok: true });
+    // Over the row allowances, the game sends the batch again later
+    const retryAfter = takeRows(req, rows);
+    if (retryAfter) return sendRateLimited(res, retryAfter);
+    const { full } = await records.writeInfractions(universeId, eventRows.slice(0, processed).flat());
+
+    const answer = { ok: true };
+    if (processed < events.length) {
+      const skippedItems = eventRows.slice(processed).reduce((total, writes) => total + writes.length, 0);
+      Object.assign(answer, { processedEvents: processed, skippedEvents: events.length - processed, skippedItems });
+      rowIncident(req, BATCH_LIMIT, { processedEvents: processed, skippedEvents: events.length - processed, skippedItems });
+    }
+    if (full) {
+      answer.storageFull = true;
+      rowIncident(req, STORED_LIMIT, { rows: 'infractions', limit: records.MAX_STORED.infractions });
+    }
+    res.json(answer);
   });
 
   // Claims actions for this server. They have to be acknowledged within the lease, or other servers can claim them.
@@ -235,7 +308,11 @@ function createGameRouter(limiters, { unconnected = createCache(10_000) } = {}) 
       now
     );
     if (!action) return notClaimed();
-    if (ok && lookup && action.targetId) await records.saveInfractions(universeId, action.targetId, lookup.infractions, now);
+    // A lookup's infractions count against the row allowances too, but the acknowledgement goes through either way
+    if (ok && lookup && action.targetId && !takeRows(req, lookup.infractions.length)) {
+      const { full } = await records.saveInfractions(universeId, action.targetId, lookup.infractions, now);
+      if (full) rowIncident(req, STORED_LIMIT, { rows: 'infractions', limit: records.MAX_STORED.infractions });
+    }
     res.json({ ok: true });
   });
 
@@ -288,6 +365,33 @@ function createGameRouter(limiters, { unconnected = createCache(10_000) } = {}) 
   });
 
   return router;
+}
+
+// The writes for one infraction event: one for a create or delete, one per infraction for a sync
+function infractionWrites(universeId, event, now) {
+  const targetId = parseId(event?.targetId);
+  if (!targetId) return [];
+  if (event.op === 'create') {
+    const item = records.cleanInfraction(event.infraction);
+    return item ? [records.infractionUpsert(universeId, targetId, item, now)] : [];
+  }
+  if (event.op === 'sync') {
+    return list(event.infractions, MAX_SYNCED)
+      .map((infraction) => records.cleanInfraction(infraction))
+      .filter(Boolean)
+      .map((item) => records.infractionUpsert(universeId, targetId, item, now));
+  }
+  if (event.op === 'delete' && isInfractionId(event.infractionId)) {
+    return [
+      {
+        updateOne: {
+          filter: { universeId, infractionId: event.infractionId, deletedAt: null },
+          update: { $set: { deletedAt: now, deletedBy: parseId(event.staffId) } },
+        },
+      },
+    ];
+  }
+  return [];
 }
 
 // A time a game reported (Unix seconds), kept within the last day so it can't push the incident's expiry around

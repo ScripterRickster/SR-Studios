@@ -1,6 +1,7 @@
 const SrxStaff = require('../../models/SrxStaff');
 const SrxInfraction = require('../../models/SrxInfraction');
 const SrxAction = require('../../models/SrxAction');
+const { createCache } = require('./access');
 const { isObject, list, bool, parseId, parseInteger, clip, colour, assetId, fraction, uiVersion, isInfractionId } = require('./validate');
 
 const MINUTE = 60 * 1000;
@@ -13,6 +14,16 @@ const RANK_LIMIT = 1_000_000;
 // Infraction types that come from an action, with the name SRX gives them
 const INFRACTION_TYPES = { ban: 'Ban', unban: 'Unban', kick: 'Kick', warn: 'Warn' };
 const USER_BIND = /^[A-Za-z0-9_]{1,20}$/;
+// Config hashes remembered for each experience (see configWanted)
+const MAX_CONFIG_HASHES = 5;
+// Rows an experience can have stored. Past these, rows it already has are still updated, but no new ones are added.
+const MAX_STORED = { infractions: 250_000, staff: 5000 };
+// Stored rows are counted at most every 10 minutes. In between, rows added are added to the count.
+const STORED_COUNT_TTL = 10 * MINUTE;
+// "Permanent", "7 Days", or "7 Day(s)" as SRX V3's Ban command writes it, with decimals allowed ("0.5 Day(s)")
+const BAN_DURATION = /^(\d+(?:\.\d+)?|\.\d+)\s*day(?:s|\(s\))?$/i;
+// Longer bans are taken as permanent (and would be past the dates JavaScript can hold)
+const MAX_BAN_DAYS = 1_000_000;
 
 const rankId = (value) => parseInteger(value, -RANK_LIMIT, RANK_LIMIT);
 const unixNow = () => Math.floor(Date.now() / 1000);
@@ -21,6 +32,30 @@ const ignoreDuplicates = (err) => {
   if (err.code === 11000 || err.writeErrors?.every((writeError) => writeError.code === 11000)) return;
   throw err;
 };
+// The result of a bulk write that only failed on duplicates, for its counts
+const resultDespiteDuplicates = (err) => {
+  ignoreDuplicates(err);
+  return err.result ?? null;
+};
+
+// ---------- how many rows an experience has stored ----------
+
+const storedCounts = createCache(10_000);
+const STORED_MODELS = { infractions: SrxInfraction, staff: SrxStaff };
+
+// Whether an experience can add more rows of `kind` ('infractions' or 'staff')
+async function hasRoom(kind, universeId) {
+  const stored = await storedCounts.remember(`${kind}:${universeId}`, STORED_COUNT_TTL, async () => ({
+    count: await STORED_MODELS[kind].countDocuments({ universeId }),
+  }));
+  return stored.count < MAX_STORED[kind];
+}
+
+// Keeps a counted number of rows up to date with rows added (or taken away)
+function countStored(kind, universeId, change) {
+  const entry = storedCounts.peek(`${kind}:${universeId}`);
+  if (entry && change) entry.value.count = Math.max(0, entry.value.count + change);
+}
 
 // ---------- the settings a game sends ----------
 
@@ -87,6 +122,34 @@ function configIndex(config) {
   };
 }
 
+// The config hashes an experience has stored lately ({ hash, firstSeenAt }, oldest first), including the stored one
+function knownConfigHashes(experience) {
+  const known = (Array.isArray(experience.configHashes) ? experience.configHashes : []).filter((item) => typeof item?.hash === 'string');
+  if (experience.config && typeof experience.configHash === 'string' && !known.some((item) => item.hash === experience.configHash)) {
+    known.push({ hash: experience.configHash, firstSeenAt: experience.configUpdatedAt ?? null });
+  }
+  return known;
+}
+
+// Whether the settings a game server runs (by their hash) should replace the stored ones. Settings never seen before
+// always do. Ones seen lately only do once no other server (`others`: the ones that checked in lately) runs the stored
+// settings, like after going back to older settings. So while servers run different settings (during an update, or in
+// places with their own), the newest stay stored instead of swapping with every heartbeat.
+function configWanted(experience, hash, others) {
+  if (!experience.config) return true;
+  if (hash === experience.configHash) return false;
+  if (!knownConfigHashes(experience).some((item) => item.hash === hash)) return true;
+  // Servers from before servers' config hashes were kept may be running the stored settings
+  return !others.some((server) => server.configHash == null || server.configHash === experience.configHash);
+}
+
+// The config hashes to keep once the settings with `hash` are stored
+function rememberConfigHash(experience, hash, now) {
+  const known = knownConfigHashes(experience);
+  const firstSeenAt = known.find((item) => item.hash === hash)?.firstSeenAt ?? now;
+  return [...known.filter((item) => item.hash !== hash), { hash, firstSeenAt }].slice(-MAX_CONFIG_HASHES);
+}
+
 // ---------- staff ----------
 
 function cleanStaffEntry(entry) {
@@ -106,22 +169,31 @@ function cleanStaffEntry(entry) {
   };
 }
 
-// The staff entries in a request, one per user (the last one counts)
-function cleanStaffList(value) {
+// The first `max` staff entries in a request, one per user (the last one counts)
+function cleanStaffList(value, max) {
   const entries = new Map();
-  for (const entry of list(value, 1000).map(cleanStaffEntry)) if (entry) entries.set(entry.userId, entry);
+  for (const entry of list(value, max).map(cleanStaffEntry)) if (entry) entries.set(entry.userId, entry);
   return [...entries.values()];
 }
 
+// Entries for users who keep (or get) a staff record
+const isStaffEntry = (entry) => entry.canUsePanel || entry.isStaff;
+
 // Saves staff reported by a game server. Users in `removed`, or no longer staff or able to use the panel, are deleted.
+// Once the experience has as many staff records as it can store, only the ones it has are updated. Returns { full }:
+// whether that's the case.
 async function saveStaff(universeId, entries, removed, now) {
-  const keep = entries.filter((entry) => entry.canUsePanel || entry.isStaff);
-  const drop = [...removed, ...entries.filter((entry) => !entry.canUsePanel && !entry.isStaff).map((entry) => entry.userId)];
+  const keep = entries.filter(isStaffEntry);
+  const drop = [...removed, ...entries.filter((entry) => !isStaffEntry(entry)).map((entry) => entry.userId)];
+  const full = keep.length > 0 && !(await hasRoom('staff', universeId));
   const ops = keep.map((entry) => ({
-    updateOne: { filter: { universeId, userId: entry.userId }, update: { $set: { ...entry, lastSeenAt: now } }, upsert: true },
+    updateOne: { filter: { universeId, userId: entry.userId }, update: { $set: { ...entry, lastSeenAt: now } }, upsert: !full },
   }));
   if (drop.length) ops.push({ deleteMany: { filter: { universeId, userId: { $in: drop } } } });
-  if (ops.length) await SrxStaff.bulkWrite(ops, { ordered: false }).catch(ignoreDuplicates);
+  if (!ops.length) return { full };
+  const result = await SrxStaff.bulkWrite(ops, { ordered: false }).catch(resultDespiteDuplicates);
+  countStored('staff', universeId, (result?.upsertedCount ?? 0) - (result?.deletedCount ?? 0));
+  return { full };
 }
 
 // ---------- infractions ----------
@@ -133,10 +205,11 @@ function infractionTime(value) {
   return Number.isFinite(time) && time > 0 && time < now + 24 * 60 * 60 ? Math.floor(time) : now;
 }
 
-// SRX writes ban durations as "Permanent" or "<n> Days". Null when permanent or not understood.
+// SRX writes ban durations as "Permanent", "<n> Days" or (SRX V3) "<n> Day(s)". Null when permanent or not understood.
 function banSeconds(duration) {
-  const match = typeof duration === 'string' ? /^(\d+(?:\.\d+)?)\s*days?$/i.exec(duration.trim()) : null;
-  return match ? Math.round(Number(match[1]) * 86400) : null;
+  const match = typeof duration === 'string' ? BAN_DURATION.exec(duration.trim()) : null;
+  const days = match ? Number(match[1]) : 0;
+  return days > 0 && days <= MAX_BAN_DAYS ? Math.max(1, Math.round(days * 86400)) : null;
 }
 
 const banDuration = (durationDays) => (durationDays ? `${durationDays} Days` : 'Permanent');
@@ -206,13 +279,19 @@ function infractionUpsert(universeId, targetId, item, now) {
   };
 }
 
-async function saveInfractions(universeId, targetId, items, now) {
-  if (!items.length) return;
-  await SrxInfraction.bulkWrite(
-    items.map((item) => infractionUpsert(universeId, targetId, item, now)),
-    { ordered: false }
-  ).catch(ignoreDuplicates);
+// Writes infraction changes for an experience (from infractionUpsert, or deletions). Once it has as many infractions as
+// it can store, the ones it has are still updated but no new ones are added. Returns { full }: whether that's the case.
+async function writeInfractions(universeId, ops) {
+  if (!ops.length) return { full: false };
+  const full = ops.some((op) => op.updateOne?.upsert) && !(await hasRoom('infractions', universeId));
+  const writes = full ? ops.map((op) => (op.updateOne?.upsert ? { updateOne: { ...op.updateOne, upsert: false } } : op)) : ops;
+  const result = await SrxInfraction.bulkWrite(writes, { ordered: false }).catch(resultDespiteDuplicates);
+  countStored('infractions', universeId, result?.upsertedCount ?? 0);
+  return { full };
 }
+
+const saveInfractions = (universeId, targetId, items, now) =>
+  writeInfractions(universeId, items.map((item) => infractionUpsert(universeId, targetId, item, now)));
 
 // ---------- actions ----------
 
@@ -309,16 +388,21 @@ const freshServers = (experience, now = Date.now()) =>
 module.exports = {
   SERVER_TIMEOUT,
   MAX_ATTEMPTS,
+  MAX_STORED,
   INFRACTION_TYPES,
   cleanConfig,
   configIndex,
+  configWanted,
+  rememberConfigHash,
   cleanStaffList,
+  isStaffEntry,
   saveStaff,
   cleanInfraction,
   parseDataStoreInfractions,
   banSeconds,
   banDuration,
   infractionUpsert,
+  writeInfractions,
   saveInfractions,
   ignoreDuplicates,
   claimableFilter,

@@ -9,12 +9,15 @@ const SWEEP_INTERVAL = MINUTE;
 const MAX_KEYS = 50_000;
 const INCIDENT_WINDOW = 10 * MINUTE;
 const FLUSH_INTERVAL = 15 * 1000;
-// New incidents saved per flush interval. Past this, new offenders share one "overflow" incident per limiter, so a flood
-// from many addresses can't turn into a flood of database writes.
-const MAX_NEW_INCIDENTS = 100;
-const MAX_TRACKED_INCIDENTS = 5000;
+// How many new incidents a source can save per flush interval, and how many it can keep track of at once. Past either,
+// its new offenders share one "overflow" incident per limiter, so a flood from many addresses can't turn into a flood of
+// database writes. Each source has its own allowance, so a flood of one kind can't push the others into overflow. Remote
+// spam reported by games gets a bigger one, and each experience its own share of it, so one experience can't use it up.
+const INCIDENT_ALLOWANCE = { started: 100, tracked: 1000 };
+const REMOTE_INCIDENT_ALLOWANCE = { started: 500, tracked: 4000 };
+const EXPERIENCE_INCIDENT_ALLOWANCE = { started: 50, tracked: 400 };
 
-// A token bucket: `limit` requests, refilled evenly over `windowMs`
+// A token bucket: `limit` requests (or rows), refilled evenly over `windowMs`
 class Limiter {
   constructor(name, limit, windowMs) {
     this.name = name;
@@ -23,8 +26,8 @@ class Limiter {
     this.buckets = new Map();
   }
 
-  // Uses up one request for `key`. Returns 0 when it's allowed, otherwise how many seconds to wait.
-  take(key, now = Date.now()) {
+  // The bucket for `key`, refilled for the time since it was last used
+  bucket(key, now) {
     let bucket = this.buckets.get(key);
     if (bucket) {
       bucket.tokens = Math.min(this.limit, bucket.tokens + (now - bucket.at) * this.rate);
@@ -34,11 +37,23 @@ class Limiter {
       bucket = { tokens: this.limit, at: now };
       this.buckets.set(key, bucket);
     }
-    if (bucket.tokens >= 1) {
-      bucket.tokens -= 1;
-      return 0;
-    }
-    return Math.max(1, Math.ceil((1 - bucket.tokens) / this.rate / 1000));
+    return bucket;
+  }
+
+  // How many seconds until `key` has `cost` left, or 0 when it has it now. Nothing is used up. A cost above the limit
+  // needs a full bucket.
+  waitFor(key, cost = 1, now = Date.now()) {
+    const needed = Math.min(cost, this.limit);
+    const { tokens } = this.bucket(key, now);
+    return tokens >= needed ? 0 : Math.max(1, Math.ceil((needed - tokens) / this.rate / 1000));
+  }
+
+  // Uses up `cost` (a request, or a number of rows) for `key`. Returns 0 when it's allowed, otherwise how many seconds
+  // to wait.
+  take(key, now = Date.now(), cost = 1) {
+    const retryAfter = this.waitFor(key, cost, now);
+    if (!retryAfter) this.buckets.get(key).tokens -= Math.min(cost, this.limit);
+    return retryAfter;
   }
 
   // Forgets keys whose allowance has filled back up
@@ -97,8 +112,8 @@ function createLimiters() {
     public: new Limiter('srx-public', 60, MINUTE),
     webRead: new Limiter('srx-web-read', 120, MINUTE),
     webWrite: new Limiter('srx-web-write', 15, MINUTE),
-    // Failed connection key checks, keyed by address and the universe the request claims to be from (see gameApi.js),
-    // so a misconfigured experience only gets itself blocked on an address other games share. Requests that don't say
+    // Failed connection key checks, keyed by address and the universe the request claims to be from (see gameApi.js).
+    // Once a key is blocked, failing requests are cut short; the right key always gets through. Requests that don't say
     // which universe they're from share one bucket per address, which allows more failures as all of the address's
     // junk ends up in it.
     gameAuth: new FailureLimiter('srx-game-auth', 20, 10 * MINUTE, {
@@ -108,6 +123,10 @@ function createLimiters() {
     gamePoll: new Limiter('srx-game-poll', 20, MINUTE),
     gameWrite: new Limiter('srx-game-write', 120, MINUTE),
     gameUniverse: new Limiter('srx-game-universe', 1200, MINUTE),
+    // Rows game servers write (infractions and staff records), for each experience and for all of them together. Each
+    // request is capped well below these (see gameApi.js), so one request never needs more than they hold.
+    gameRows: new Limiter('srx-game-rows', 3000, MINUTE),
+    gameRowsAll: new Limiter('srx-game-rows-all', 30_000, MINUTE),
   };
   setInterval(() => {
     const now = Date.now();
@@ -120,7 +139,22 @@ function createLimiters() {
 
 // Incidents seen in this process, by window key, so later hits are added up in memory and saved every 15 seconds
 const tracked = new Map();
-let newIncidents = 0;
+// How much of each allowance (see allowancesFor) is in use: { started: new incidents since the last flush, tracked }
+const allowanceUse = new Map();
+
+// The allowances a new incident counts against: its source's, and for remote spam reported by a game, its experience's
+function allowancesFor(hit) {
+  if (hit.source !== 'game-remote') return [{ key: hit.source, ...INCIDENT_ALLOWANCE }];
+  return [
+    { key: hit.source, ...REMOTE_INCIDENT_ALLOWANCE },
+    { key: `${hit.source}:${hit.universeId}`, ...EXPERIENCE_INCIDENT_ALLOWANCE, experience: true },
+  ];
+}
+
+function isUsedUp(allowance) {
+  const use = allowanceUse.get(allowance.key);
+  return Boolean(use) && (use.started >= allowance.started || use.tracked >= allowance.tracked);
+}
 
 const incidentFields = (hit, at, windowKey) => ({
   source: hit.source,
@@ -146,10 +180,19 @@ function recordIncident(hit) {
   const window = Math.floor(Date.now() / INCIDENT_WINDOW);
   let windowKey = `${hit.source}|${hit.limiter}|${hit.key}|${window}`;
   let entry = tracked.get(windowKey);
-  if (!entry && (newIncidents >= MAX_NEW_INCIDENTS || tracked.size >= MAX_TRACKED_INCIDENTS)) {
-    windowKey = `${hit.source}|${hit.limiter}|overflow|${window}`;
-    entry = tracked.get(windowKey);
-    hit = { source: hit.source, limiter: hit.limiter, route: hit.route, hits: hit.hits, details: { overflow: true } };
+  let allowances = [];
+  if (!entry) {
+    allowances = allowancesFor(hit);
+    const full = allowances.find(isUsedUp);
+    if (full) {
+      // An experience past its own share gets an overflow incident of its own (its ID goes in the details, so it isn't
+      // listed with the experience's players)
+      windowKey = `${hit.source}|${hit.limiter}|${full.experience ? `overflow:${hit.universeId}` : 'overflow'}|${window}`;
+      entry = tracked.get(windowKey);
+      const details = full.experience ? { overflow: true, universeId: hit.universeId } : { overflow: true };
+      hit = { source: hit.source, limiter: hit.limiter, route: hit.route, hits: hit.hits, details };
+      allowances = [];
+    }
   }
 
   if (entry) {
@@ -159,8 +202,23 @@ function recordIncident(hit) {
     return;
   }
 
-  newIncidents += 1;
-  entry = { windowKey, window, fields: incidentFields(hit, at, windowKey), saved: false, saving: true, hits: 0, lastAt: at, raise: {} };
+  for (const { key } of allowances) {
+    const use = allowanceUse.get(key) ?? { started: 0, tracked: 0 };
+    use.started += 1;
+    use.tracked += 1;
+    allowanceUse.set(key, use);
+  }
+  entry = {
+    windowKey,
+    window,
+    allowances: allowances.map(({ key }) => key),
+    fields: incidentFields(hit, at, windowKey),
+    saved: false,
+    saving: true,
+    hits: 0,
+    lastAt: at,
+    raise: {},
+  };
   tracked.set(windowKey, entry);
   saveNewIncident(entry, hit.hits ?? 1, at);
 }
@@ -185,7 +243,10 @@ async function saveNewIncident(entry, hits, at) {
 
 // Saves the hits counted since the last flush, and forgets windows that have ended
 async function flushIncidents() {
-  newIncidents = 0;
+  for (const [key, use] of allowanceUse) {
+    use.started = 0;
+    if (use.tracked <= 0) allowanceUse.delete(key);
+  }
   const ops = [];
   for (const entry of tracked.values()) {
     const raised = Object.keys(entry.raise);
@@ -212,7 +273,12 @@ async function flushIncidents() {
 
   const window = Math.floor(Date.now() / INCIDENT_WINDOW);
   for (const [key, entry] of tracked) {
-    if (entry.window < window && !entry.saving && !entry.hits) tracked.delete(key);
+    if (entry.window >= window || entry.saving || entry.hits) continue;
+    tracked.delete(key);
+    for (const name of entry.allowances) {
+      const use = allowanceUse.get(name);
+      if (use) use.tracked -= 1;
+    }
   }
   if (ops.length) {
     try {
@@ -269,6 +335,18 @@ function isRateLimited(req, res, limiter, key, incident, options) {
   return true;
 }
 
+// Takes `cost` from every one of `buckets` ([limiter, key] pairs) if they all have it, and from none of them otherwise.
+// Returns null when it was taken, or the bucket with the longest wait: { limiter, key, retryAfter }.
+function takeAll(buckets, cost, now = Date.now()) {
+  let short = null;
+  for (const [limiter, key] of buckets) {
+    const retryAfter = limiter.waitFor(key, cost, now);
+    if (retryAfter > (short?.retryAfter ?? 0)) short = { limiter, key, retryAfter };
+  }
+  if (!short) for (const [limiter, key] of buckets) limiter.take(key, now, cost);
+  return short;
+}
+
 module.exports = {
   Limiter,
   FailureLimiter,
@@ -278,4 +356,5 @@ module.exports = {
   routeLabel,
   sendRateLimited,
   isRateLimited,
+  takeAll,
 };
