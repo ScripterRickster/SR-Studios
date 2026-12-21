@@ -102,6 +102,10 @@ function markLinksChanged({ discordIds = [], robloxIds = [] } = {}) {
       session.version += 1;
       session.changed = true;
       session.linkedAt = 0;
+      // Not used again until the next lookup, which may be one that started before this change and gets thrown away:
+      // the linked account may be the one that was just removed
+      session.link = null;
+      session[OTHER[session.primary]] = null;
     }
   }
   for (const listener of linkListeners) listener({ discordIds: discord, robloxIds: roblox });

@@ -43,16 +43,25 @@ const srxOwners = () =>
     .filter((id) => /^\d{1,20}$/.test(id));
 
 let ownerLink = null;
+// Goes up whenever the owner's link changes, so a lookup that was already running can't store the old link again
+let ownerLinkGeneration = 0;
 onLinksChanged(({ discordIds }) => {
-  if (discordIds.has(OWNER_ID)) ownerLink = null;
+  if (discordIds.has(OWNER_ID)) {
+    ownerLink = null;
+    ownerLinkGeneration += 1;
+  }
 });
 
 // The Roblox account the website owner linked through verification
 async function ownerRobloxId() {
   if (ownerLink && ownerLink.expiresAt > Date.now()) return ownerLink.robloxId;
+  const generation = ownerLinkGeneration;
   const link = await RobloxLink.findOne({ discordId: OWNER_ID }, { robloxId: 1 }).lean();
-  ownerLink = { robloxId: link?.robloxId ?? null, expiresAt: Date.now() + OWNER_LINK_TTL };
-  return ownerLink.robloxId;
+  const robloxId = link?.robloxId ?? null;
+  // The link changed while this lookup ran, so what it found may be gone: the owner check fails rather than use it
+  if (generation !== ownerLinkGeneration) return null;
+  ownerLink = { robloxId, expiresAt: Date.now() + OWNER_LINK_TTL };
+  return robloxId;
 }
 
 // The SR Studios website owner: logged in with (or linked to) the owner's Discord account, or using the panel with a
