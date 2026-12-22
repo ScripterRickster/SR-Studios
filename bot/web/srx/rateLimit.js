@@ -56,6 +56,11 @@ class Limiter {
     return retryAfter;
   }
 
+  // How many whole requests (or rows) `key` has left. Nothing is used up.
+  available(key, now = Date.now()) {
+    return Math.floor(this.bucket(key, now).tokens);
+  }
+
   // Forgets keys whose allowance has filled back up
   sweep(now = Date.now()) {
     for (const [key, bucket] of this.buckets) {
@@ -127,6 +132,10 @@ function createLimiters() {
     // request is capped well below these (see gameApi.js), so one request never needs more than they hold.
     gameRows: new Limiter('srx-game-rows', 3000, MINUTE),
     gameRowsAll: new Limiter('srx-game-rows-all', 30_000, MINUTE),
+    // Log entries game servers send, with allowances of their own so logs (like chat) can't hold up infractions, staff
+    // or web actions. Past them, a request's first entries are saved and the game sends the rest again later.
+    gameLogRows: new Limiter('srx-game-log-rows', 1200, MINUTE),
+    gameLogRowsAll: new Limiter('srx-game-log-rows-all', 10_000, MINUTE),
   };
   setInterval(() => {
     const now = Date.now();

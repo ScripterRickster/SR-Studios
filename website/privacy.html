@@ -26,7 +26,7 @@
 
   <main class="legal">
     <h1>Privacy Policy</h1>
-    <p class="updated">Last updated: December 21, 2026</p>
+    <p class="updated">Last updated: December 22, 2026</p>
 
     <p>This policy explains what information the SR Studios Bot (“the bot”), its Roblox verification (“SR Studios Verification”), the SRX Web Panel and this website collect, how it is used, and the choices you have. “We” and “us” mean SR Studios.</p>
 
@@ -49,10 +49,11 @@
       <li><strong>Logging in.</strong> You use the panel with this website’s log-in (see above): with Roblox, or with Discord, in which case the panel uses the Roblox account linked to your Discord account. The panel uses that account’s <strong>Roblox user ID, username, display name and avatar</strong> to show your account and check what you can do. They aren’t saved in our database.</li>
       <li><strong>Connected experiences.</strong> When an experience’s owner connects it, we store the experience’s Roblox ID, name and creator, and who connected it and when. Its game servers then send us the experience’s SRX settings (such as ranks, rank binds, commands and themes), the servers that are running with the <strong>Roblox user IDs of the players in them</strong>, and for its staff members their <strong>Roblox user ID, username, display name, SRX rank, chosen panel theme and panel version</strong>.</li>
       <li><strong>Moderation records.</strong> Bans, unbans, kicks and warnings made in the experience or on the panel, as reported by its game servers or read from its data stores: the player’s Roblox user ID, the type, the reason, private notes for bans made on the panel, the duration, the time and the Roblox user ID of the staff member who made it. Actions sent from the panel, with who sent them, are kept until a game server has run them, and then for 30 days.</li>
-      <li><strong>Rate-limit incident logs.</strong> When someone sends too many requests to the panel or to its connection with game servers, or a game reports a player spamming the SRX Admin System, we log an incident with the <strong>Roblox user ID</strong> (and username, where known) involved, the <strong>Discord user ID linked to that Roblox account</strong> through SR Studios Verification if there is one, the experience and server, how many requests there were and when, and a <strong>hashed IP address</strong> (never the address itself). Incident logs are deleted automatically 90 days after their last request. Only the owner of this website can see the Discord user IDs and IP hashes; an experience’s owner can see the incidents their own game reported.</li>
+      <li><strong>Experience logs.</strong> The game servers of a connected experience send us what the SRX Admin System logs in it, unless its owner turned that off: the SRX Admin System’s own messages (such as errors), moderation (commands staff run with what they ran them with, deleted infractions and automatic kicks), help tickets (reports and requests for help, with what the player wrote), <strong>players joining and leaving</strong> (with how long they played) and <strong>chat messages</strong> (as filtered by Roblox). Each entry has the <strong>Roblox user IDs and usernames</strong> of the players involved, the server it came from and when it happened. Moderation actions taken on the panel are logged too, with who took them. Logs are deleted automatically 30 days after they happened, or sooner once an experience has more than it can keep. The experience’s owner and the staff with access to its panel can see them, except the SRX Admin System’s own messages, which only the owner can see.</li>
+      <li><strong>Rate-limit logs.</strong> When someone sends too many requests to the panel or to its connection with game servers, or a game reports a player spamming the SRX Admin System, we log an incident with the <strong>Roblox user ID</strong> (and username, where known) involved, the <strong>Discord user ID linked to that Roblox account</strong> through SR Studios Verification if there is one, the experience and server, how many requests there were and when, and a <strong>hashed IP address</strong> (never the address itself). These logs are deleted automatically 90 days after their last request. Only the owner of this website can see the Discord user IDs and IP hashes; an experience’s owner can see the players their own game reported, in the experience’s logs.</li>
       <li><strong>Keys.</strong> The connection keys that link experiences to the panel are shown to the experience’s owner once and stored only as a hash. Roblox Open Cloud API keys that experience owners add are stored encrypted, and only their last four characters are ever shown again.</li>
     </ul>
-    <p>Disconnecting an experience deletes its connection, its staff list and actions that haven’t run yet. Its moderation records are kept until we’re asked to remove them.</p>
+    <p>Disconnecting an experience deletes its connection, its staff list and actions that haven’t run yet. Its moderation records are kept until we’re asked to remove them, and its logs until they’re deleted automatically.</p>
 
     <h2>3. How we use it</h2>
     <ul>
@@ -61,7 +62,7 @@
       <li>To moderate the community and enforce our rules.</li>
       <li>To run features such as tickets and ticket transcripts.</li>
       <li>To show you your account, the account linked to it and the tickets you opened or took part in when you log in to this website, and to link, change and unlink your accounts when you ask.</li>
-      <li>To run the SRX Web Panel: showing experience owners and their staff their experience’s servers, staff and moderation records, passing their actions on to their game servers, and protecting the panel from abuse.</li>
+      <li>To run the SRX Web Panel: showing experience owners and their staff their experience’s servers, staff, moderation records and logs, passing their actions on to their game servers, and protecting the panel from abuse.</li>
     </ul>
     <p>We do not sell your information or use it for advertising.</p>
 
@@ -71,7 +72,7 @@
       <li><strong>Our hosting and database providers</strong>, who store and process data on our behalf.</li>
       <li><strong>SR Studios staff</strong>, who can see logs, linked accounts, ticket records and moderation records.</li>
       <li><strong>People involved in a ticket</strong>, who can view and download its transcript after logging in to this website with Discord (or with the Roblox account linked to their Discord account) until it is deleted. The person who opened the ticket is also sent a link to it.</li>
-      <li><strong>Owners and staff of experiences connected to the SRX Web Panel</strong>, who can see the servers, staff and moderation records of their experience on the panel.</li>
+      <li><strong>Owners and staff of experiences connected to the SRX Web Panel</strong>, who can see the servers, staff, moderation records and logs of their experience on the panel.</li>
       <li><strong>Authorities</strong>, if we are required to by law.</li>
     </ul>
 
@@ -82,7 +83,7 @@
       <li>Closed tickets, including their transcripts, are deleted automatically after the number of days set by staff (30 by default). You can ask us to remove them sooner. Copies of transcripts that were downloaded are not affected.</li>
       <li>Content posted in Discord channels stays until it is deleted from Discord.</li>
       <li>You stay logged in to this website for up to 7 days, until you log out, or until the web server restarts. The details it kept while you were logged in are then forgotten.</li>
-      <li>SRX Web Panel incident logs are deleted 90 days after their last request, and actions sent from the panel 30 days after they run. Connected experiences and their staff lists are kept until the experience is disconnected, and their moderation records until we’re asked to remove them.</li>
+      <li>SRX Web Panel rate-limit logs are deleted 90 days after their last request, experience logs 30 days after they happened, and actions sent from the panel 30 days after they run. Connected experiences and their staff lists are kept until the experience is disconnected, and their moderation records until we’re asked to remove them.</li>
     </ul>
 
     <h2>6. Your choices</h2>

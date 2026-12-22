@@ -5,8 +5,9 @@ const { getBaseUrl } = require('../../utils/verification');
 const { createCache } = require('./access');
 const { parseConnectionKey, connectionKeyMatches, hashIp } = require('./crypto');
 const { isRateLimited, sendRateLimited, recordIncident, routeLabel, takeAll } = require('./rateLimit');
-const { isObject, list, bool, parseId, parseInteger, clip, isInfractionId } = require('./validate');
+const { isObject, list, bool, parseId, parseInteger, clip, isInfractionId, isJobId } = require('./validate');
 const records = require('./records');
+const logs = require('./logs');
 
 const BODY_LIMIT = '256kb';
 const MAX_SERVERS = 2000;
@@ -19,7 +20,7 @@ const MAX_INFRACTION_ROWS = 500;
 const MAX_STAFF = 200;
 const MAX_REMOVED = 1000;
 const MAX_INCIDENTS = 25;
-const JOB_ID = /^[\x21-\x7e]{1,64}$/;
+const MAX_LOGS = 100;
 const ACTION_ID = /^[a-f0-9]{24}$/i;
 const UNIVERSE_HEADER = /^\d{1,20}$/;
 const DAY_SECONDS = 24 * 60 * 60;
@@ -111,7 +112,7 @@ function createGameRouter(limiters, { unconnected = createCache(10_000), keyHash
     if (!connectionKeyMatches(key, experience.keyHash)) return invalidKey();
 
     const jobId = req.get('x-srx-job');
-    if (typeof jobId !== 'string' || !JOB_ID.test(jobId)) return badRequest(res, 'X-SRX-Job is missing or invalid.');
+    if (!isJobId(jobId)) return badRequest(res, 'X-SRX-Job is missing or invalid.');
     req.srx = {
       experience,
       universeId,
@@ -231,6 +232,8 @@ function createGameRouter(limiters, { unconnected = createCache(10_000), keyHash
       heartbeatAfter: heartbeatAfter(activeServers),
       pollAfter: pollAfter(activeServers),
       web: { url: `${getBaseUrl() || `${req.protocol}://${req.get('host')}`}/srx` },
+      // Game servers only send logs to panels that say they take them: older copies answer /logs with errors or 429s
+      logs: true,
       ...staffLimits(req, { staff: body.staff, deferred, full }),
     });
   });
@@ -350,6 +353,40 @@ function createGameRouter(limiters, { unconnected = createCache(10_000), keyHash
       });
     }
     res.json({ ok: true });
+  });
+
+  // What SRX logs in the game: its own messages, moderation, help tickets, joins and leaves, and chat. Entries are taken
+  // in order while the log row allowances have room for them (invalid ones cost nothing). Past them, the answer says how
+  // many were handled and when to send the rest: a 429 would hold up all of the server's requests, web actions included.
+  router.post('/logs', limit(limiters.gameWrite), json, requireObject, async (req, res) => {
+    const { universeId, jobId, placeId } = req.srx;
+    const { logs: sent } = req.body;
+    if (!Array.isArray(sent)) return badRequest(res, 'logs must be a list.');
+    if (sent.length > MAX_LOGS) return badRequest(res, `At most ${MAX_LOGS} log entries can be sent at once.`);
+
+    const now = Date.now();
+    const entries = sent.map((entry) => logs.cleanLogEntry(entry, now));
+    const buckets = [[limiters.gameLogRows, String(universeId)], [limiters.gameLogRowsAll, 'all']];
+    const rooms = buckets.map(([limiter, key]) => ({ limiter, room: limiter.available(key, now) }));
+    const tightest = rooms.reduce((least, item) => (item.room < least.room ? item : least));
+    let processed = 0;
+    let rows = 0;
+    while (processed < entries.length && (!entries[processed] || rows < tightest.room)) {
+      if (entries[processed]) rows += 1;
+      processed += 1;
+    }
+    if (rows) takeAll(buckets, rows, now);
+    const saving = entries.slice(0, processed).filter(Boolean);
+    const { accepted, duplicates } = await logs.saveLogs(universeId, saving, { jobId, placeId }, new Date(now));
+
+    const answer = { ok: true, accepted, duplicates, invalid: processed - saving.length };
+    if (processed < entries.length) {
+      const waiting = entries.slice(processed).filter(Boolean).length;
+      answer.processedLogs = processed;
+      answer.logsRetryAfter = Math.max(...buckets.map(([limiter, key]) => limiter.waitFor(key, waiting, now)));
+      rowIncident(req, tightest.limiter.name, { logs: sent.length, processedLogs: processed });
+    }
+    res.json(answer);
   });
 
   router.use((req, res) => res.status(404).json({ error: 'not_found', message: 'There is no such endpoint.' }));

@@ -104,7 +104,6 @@
       button.setAttribute('aria-expanded', String(open));
     };
     const link = (href, text, current = location.pathname === href) => element('a', { href, text, 'aria-current': current && 'page' });
-    const srxLink = () => link('/srx', 'SRX Web Panel', location.pathname.startsWith('/srx'));
 
     if (user) {
       let edit = null;
@@ -136,7 +135,7 @@
           me.accountPages && linkedLine(me),
           me.accountPages && link('/account', 'Linked accounts'),
           me.discord && me.accountPages && link('/tickets', 'Tickets'),
-          srxLink(),
+          link('/srx', 'SRX Web Panel', location.pathname.startsWith('/srx')),
           edit,
           element(
             'form',
@@ -154,7 +153,6 @@
           me.robloxLoginAvailable &&
             element('a', { class: 'account-login account-login-roblox', href: `/login/roblox?next=${next}` }, logo('roblox'), 'Log in with Roblox'),
           me.accountPages && element('p', { class: 'account-note', text: 'See your support tickets and link your Discord and Roblox accounts.' }),
-          srxLink(),
         ].filter(Boolean)
       );
     }

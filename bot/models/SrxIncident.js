@@ -29,7 +29,8 @@ const incidentSchema = new mongoose.Schema({
 // MongoDB deletes incidents 90 days after their last hit
 incidentSchema.index({ lastAt: 1 }, { expireAfterSeconds: RETENTION_SECONDS });
 incidentSchema.index({ source: 1, lastAt: -1 });
-incidentSchema.index({ universeId: 1, source: 1, lastAt: -1 });
+// With _id, so the experience's Logs page can page through incidents that share a time
+incidentSchema.index({ universeId: 1, source: 1, lastAt: -1, _id: -1 });
 
 // Kept with the long-term history (see bot/db.js)
 module.exports = archive.model('srxincidents', incidentSchema);

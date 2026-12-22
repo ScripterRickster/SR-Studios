@@ -13,6 +13,24 @@
   const SVG = 'http://www.w3.org/2000/svg';
   const LIMITS = { reason: 400, privateReason: 1000, message: 200 };
   const INCIDENT_SOURCES = ['web', 'web-login', 'game-api', 'game-auth', 'game-remote'];
+  const LIMITER_NAMES = [
+    'srx-login',
+    'srx-public',
+    'srx-web-read',
+    'srx-web-write',
+    'srx-game-auth',
+    'srx-game-heartbeat',
+    'srx-game-poll',
+    'srx-game-write',
+    'srx-game-universe',
+    'srx-game-rows',
+    'srx-game-rows-all',
+    'srx-game-log-rows',
+    'srx-game-log-rows-all',
+    'srx-game-batch',
+    'srx-game-stored',
+    'game-remote',
+  ];
   const DISCORD_LOGO =
     'M20.317 4.37a19.791 19.791 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028 14.09 14.09 0 0 0 1.226-1.994.076.076 0 0 0-.041-.106 13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.03ZM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418Zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418Z';
   // The notice that the panel on the SR Studios website is moving to a paid service comes back this long after it's dismissed
@@ -58,6 +76,8 @@
     trash: ['M3 6h18M8 6V4h8v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6'],
     close: ['M18 6 6 18M6 6l12 12'],
     check: ['M20 6 9 17l-5-5'],
+    logs: ['M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z', 'M14 3v6h6', 'M8 13h8M8 17h5'],
+    arrow: ['M5 12h14M13 6l6 6-6 6'],
   };
 
   function svg(attributes) {
@@ -614,7 +634,7 @@
             element('a', { href: '/privacy', text: 'Privacy Policy' }),
             '.'
           ),
-          state.me.siteOwner ? element('p', { class: 'srx-fine' }, appLink('/srx/admin', { text: 'Open the incident log' })) : null
+          state.me.siteOwner ? element('p', { class: 'srx-fine' }, appLink('/srx/admin', { text: 'Open the logs' })) : null
         )
       )
     );
@@ -675,7 +695,7 @@
     );
   }
 
-  // The header above the experience list and the incident log
+  // The header above the experience list and the website owner's logs
   function pageHeader(title, subtitle, ...actions) {
     return element(
       'header',
@@ -748,7 +768,7 @@
   async function showPicker(scope) {
     setTitle('Your experiences');
     const body = element('div', { class: 'srx-page-body' }, loading('Loading your experiences…'));
-    const adminLink = state.me.siteOwner ? appLink('/srx/admin', { class: 'srx-button srx-button-small' }, icon('shield', 16), 'Incident log') : null;
+    const adminLink = state.me.siteOwner ? appLink('/srx/admin', { class: 'srx-button srx-button-small' }, icon('logs', 16), 'Logs') : null;
     show(shell(pageHeader('Your experiences', 'Pick an experience to moderate, or connect one you own.', adminLink), body));
 
     let data;
@@ -814,15 +834,15 @@
     );
   }
 
-  // The website owner's log of every rate-limit incident
+  // The website owner's logs of every rate-limit incident and the remote spam games reported, with filters
   function showAdmin(scope) {
-    setTitle('Incident log');
+    setTitle('Logs');
     if (!state.me.siteOwner) {
       show(
         notice(
           'shield',
           'No access',
-          'The incident log is only for the owner of this website.',
+          'These logs are only for the owner of this website.',
           appLink('/srx', { class: 'srx-button' }, icon('back', 16), 'SRX Web Panel'),
           !state.me.primary && state.me.robloxLoginAvailable ? loginLink('/srx/admin') : null
         )
@@ -830,64 +850,129 @@
       return;
     }
 
-    const filter = element(
-      'select',
-      { id: 'srx-source', class: 'srx-input srx-select' },
-      element('option', { value: '', text: 'All sources' }),
-      INCIDENT_SOURCES.map((source) => element('option', { value: source, text: source }))
-    );
+    const select = (id, allLabel, options) =>
+      element(
+        'select',
+        { id, class: 'srx-input srx-select' },
+        element('option', { value: '', text: allLabel }),
+        options.map((option) => element('option', { value: option, text: option }))
+      );
+    const filterField = (id, label, control) => element('div', { class: 'srx-field' }, element('label', { for: id, class: 'srx-label', text: label }), control);
+    const source = select('srx-filter-source', 'All sources', INCIDENT_SOURCES);
+    const limiter = select('srx-filter-limiter', 'All limiters', LIMITER_NAMES);
+    const user = textField('user', 'Player', {
+      placeholder: 'Username or user ID',
+      extra: { pattern: '[A-Za-z0-9_]{3,20}|[0-9]{1,20}', title: 'A Roblox username or user ID', spellcheck: 'false' },
+    });
+    const experience = textField('experience', 'Experience', {
+      placeholder: 'Universe ID',
+      extra: { pattern: '[0-9]{1,20}', inputmode: 'numeric', title: 'The universe ID of an experience', spellcheck: 'false' },
+    });
+    const since = textField('since', 'From', { type: 'datetime-local' });
+    const until = textField('until', 'To', { type: 'datetime-local' });
+    const search = textField('q', 'Search', { type: 'search', placeholder: 'Route, limiter, player', extra: { maxlength: 100, spellcheck: 'false' } });
+    const texts = [user, experience, search];
     const rows = element('tbody');
     const status = element('div', { class: 'srx-table-status' });
     const more = button('Load more', { small: true, hidden: true });
+    const clear = button('Clear filters', { small: true, iconName: 'close', hidden: true });
     let before = null;
+    let generation = 0;
+
+    // A date picked in the browser's time zone. "To" takes in the whole minute it picks.
+    const pickedDate = (field, extra = 0) => {
+      const time = new Date(field.input.value).getTime();
+      return Number.isNaN(time) ? null : new Date(time + extra).toISOString();
+    };
+    const filters = () => {
+      const values = {
+        source: source.value,
+        limiter: limiter.value,
+        user: user.value(),
+        experience: experience.value(),
+        since: pickedDate(since),
+        until: pickedDate(until, 59_999),
+        q: search.value(),
+      };
+      return Object.fromEntries(Object.entries(values).filter(([, value]) => value));
+    };
 
     async function load(reset) {
       if (reset) {
+        generation += 1;
         before = null;
         rows.replaceChildren();
       }
+      const mine = generation;
+      const filtered = Object.keys(filters()).length > 0;
+      clear.hidden = !filtered;
       more.disabled = true;
-      fill(status, loading('Loading incidents…'));
+      fill(status, loading('Loading the logs…'));
       try {
-        const params = new URLSearchParams({ limit: '50', ...(filter.value ? { source: filter.value } : {}), ...(before ? { before } : {}) });
+        const params = new URLSearchParams({ limit: '50', ...filters(), ...(before ? { before } : {}) });
         const data = await api(`/admin/incidents?${params}`);
-        if (!scope.alive) return;
+        if (!scope.alive || mine !== generation) return;
         rows.append(...data.incidents.map(incidentRow));
         before = data.nextBefore;
         more.hidden = !before;
-        fill(status, rows.children.length ? null : muted('No incidents. Nothing has gone over the rate limits lately.'));
+        const empty = filtered ? 'Nothing matches these filters.' : 'Nothing has gone over the rate limits lately.';
+        fill(status, rows.children.length ? null : muted(empty));
       } catch (err) {
-        if (scope.alive) fill(status, alertBox(err.message, 'error'));
+        if (scope.alive && mine === generation) fill(status, alertBox(err.message, 'error'));
       }
       more.disabled = false;
     }
 
-    filter.addEventListener('change', () => load(true));
+    // Typed filters apply a moment after typing stops, or straight away with Enter, once they're valid
+    let typing = null;
+    const applyTyped = () => {
+      clearTimeout(typing);
+      if (scope.alive && texts.every((item) => item.input.checkValidity())) load(true);
+    };
+    for (const field of texts) {
+      field.input.addEventListener('input', () => {
+        clearTimeout(typing);
+        typing = setTimeout(applyTyped, 400);
+      });
+    }
+    scope.onDispose(() => clearTimeout(typing));
+    for (const control of [source, limiter, since.input, until.input]) control.addEventListener('change', () => load(true));
+    clear.addEventListener('click', () => {
+      for (const control of [source, limiter, ...[...texts, since, until].map((field) => field.input)]) control.value = '';
+      load(true);
+    });
     more.addEventListener('click', () => load(false));
+    const form = element(
+      'form',
+      { class: 'srx-filters', role: 'search', 'aria-label': 'Filters' },
+      filterField('srx-filter-source', 'Source', source),
+      filterField('srx-filter-limiter', 'Limiter', limiter),
+      [user, experience, since, until, search].map((field) => field.node),
+      element('div', { class: 'srx-filters-actions' }, button('Refresh', { iconName: 'refresh', small: true, onClick: () => load(true) }), clear)
+    );
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      if (form.checkValidity()) applyTyped();
+      else form.reportValidity();
+    });
     show(
       shell(
         pageHeader(
-          'Incident log',
-          'Requests that went over the SRX rate limits, and remote spam reported by games. Incidents are deleted 90 days after their last hit.',
+          'Logs',
+          'Requests that went over the SRX rate limits, and remote spam reported by games. Entries are deleted 90 days after their last hit.',
           appLink('/srx', { class: 'srx-button srx-button-small' }, icon('back', 16), 'Experiences')
         ),
         element(
           'div',
           { class: 'srx-page-body' },
-          element(
-            'div',
-            { class: 'srx-toolbar' },
-            element('label', { for: 'srx-source', class: 'srx-label', text: 'Source' }),
-            filter,
-            button('Refresh', { iconName: 'refresh', small: true, onClick: () => load(true) })
-          ),
+          form,
           element(
             'div',
             { class: 'srx-table-wrap' },
             element(
               'table',
               { class: 'srx-table' },
-              element('caption', { class: 'srx-visually-hidden', text: 'Rate-limit incidents, newest first' }),
+              element('caption', { class: 'srx-visually-hidden', text: 'Rate-limit incidents and remote spam, newest first' }),
               element('thead', {}, element('tr', {}, INCIDENT_HEADINGS.map((heading) => element('th', { scope: 'col', text: heading })))),
               rows
             )
@@ -907,8 +992,8 @@
     { id: 'bans', label: 'Bans', icon: 'ban', render: renderBans },
     { id: 'users', label: 'User lookup', icon: 'search', render: renderLookup },
     { id: 'actions', label: 'Actions', icon: 'list', render: renderActions },
+    { id: 'logs', label: 'Logs', icon: 'logs', render: renderLogs },
     { id: 'settings', label: 'Settings', icon: 'settings', ownerOnly: true, render: renderSettings },
-    { id: 'incidents', label: 'Incidents', icon: 'alert', ownerOnly: true, render: renderIncidents },
   ];
 
   async function showExperience(scope, next) {
@@ -1150,10 +1235,14 @@
       get data() {
         return data;
       },
+      // What tabs keep while the panel is open, like the filters of the Logs tab
+      memory: {},
       refresh,
       onData: (listener) => listeners.add(listener),
       showTab(next) {
-        const tab = tabs.find((item) => item.id === next.tab) ?? tabs[0];
+        // The Incidents tab is part of the Logs tab now
+        const wanted = next.tab === 'incidents' ? 'logs' : next.tab;
+        const tab = tabs.find((item) => item.id === wanted) ?? tabs[0];
         if (tab.id !== next.tab) history.replaceState(null, '', experienceUrl(universeId, tab.id));
         tabScope?.dispose();
         tabScope = createScope();
@@ -1665,6 +1754,425 @@
     load();
   }
 
+  // ---------- logs ----------
+
+  // The categories of the Logs tab, in the order of its filter. System and Spam are only for the experience's owner.
+  const LOG_CATEGORIES = [
+    { id: 'moderation', label: 'Moderation', kind: 'accent' },
+    { id: 'helptickets', label: 'Help tickets', kind: 'caution' },
+    { id: 'joins', label: 'Joins', kind: 'success' },
+    { id: 'chat', label: 'Chat', kind: 'muted' },
+    { id: 'system', label: 'System', kind: 'muted', ownerOnly: true },
+    { id: 'incidents', label: 'Spam', kind: 'warning', ownerOnly: true },
+  ];
+  const LOG_LEVELS = [
+    { id: 'info', label: 'Info', badge: ['Info', 'muted'] },
+    { id: 'warning', label: 'Warnings', badge: ['Warning', 'warning'] },
+    { id: 'error', label: 'Errors', badge: ['Error', 'danger'] },
+  ];
+  const LOG_KINDS = {
+    command: 'Command',
+    'infraction-deleted': 'Infraction deleted',
+    'auto-kick': 'Automatic kick',
+    'web-action': 'Web panel',
+    ticket: 'Report',
+    request: 'Help request',
+    'request-handled': 'Request handled',
+    join: 'Joined',
+    leave: 'Left',
+  };
+  // Where a moderation entry came from
+  const LOG_SOURCES = { chat: 'Chat', panel: 'In-game panel', system: 'SRX', web: 'Web panel' };
+  const LOG_ERRORS = { lease_expired: 'No game server ran it in time.' };
+  const ISO_DATE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
+  const LIVE_EVERY = 15_000;
+  const SEARCH_DELAY = 300;
+
+  // "windowSeconds" as "Window seconds", "infractionId" as "Infraction ID"
+  function fieldName(key) {
+    const words = key.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ').trim();
+    return `${words.charAt(0).toUpperCase()}${words.slice(1)}`.replace(/\bId\b/g, 'ID');
+  }
+
+  function fieldValue(key, value) {
+    if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+    if (typeof value === 'number') return /id$/i.test(key) ? String(value) : numbers.format(value);
+    if (ISO_DATE.test(value)) return when(value, { exact: true });
+    // Script errors' stack traces, and anything else on more than one line
+    if (value.includes('\n')) return element('pre', { class: 'srx-code srx-log-code', tabindex: '0', 'aria-label': fieldName(key), text: value });
+    return value;
+  }
+
+  const fieldList = (fields) =>
+    element('dl', { class: 'srx-facts srx-log-fields' }, Object.entries(fields).flatMap(([key, value]) => fact(fieldName(key), fieldValue(key, value))));
+
+  // The part of an entry that opens: what it was sent with, its details, and the server and place it came from
+  function logMore(log) {
+    const parts = [];
+    if (log.args && Object.keys(log.args).length) parts.push(element('p', { class: 'srx-log-label', text: 'Arguments' }), fieldList(log.args));
+    if (log.details && Object.keys(log.details).length) parts.push(element('p', { class: 'srx-log-label', text: 'Details' }), fieldList(log.details));
+    const where = [
+      log.command ? fact('Command', log.command) : [],
+      log.jobId ? fact('Server', element('span', { class: 'srx-mono', text: log.jobId })) : [],
+      log.placeId ? fact('Place', element('span', { class: 'srx-mono', text: String(log.placeId) })) : [],
+    ].flat();
+    if (where.length) parts.push(element('dl', { class: 'srx-facts srx-log-fields' }, where));
+    if (!parts.length) return null;
+    return element('details', { class: 'srx-log-more' }, element('summary', { text: 'More' }), element('div', { class: 'srx-log-more-body' }, parts));
+  }
+
+  // "Command · Chat", "Joined", "DataStore", ...
+  function logMeta(log) {
+    const from = log.category !== 'moderation' ? log.source : log.kind === 'web-action' ? null : LOG_SOURCES[log.source] ?? log.source;
+    return [LOG_KINDS[log.kind], from].filter(Boolean).join(' · ');
+  }
+
+  // Whether a moderation action worked
+  function logOutcome(log) {
+    if (log.category !== 'moderation') return null;
+    if (log.ok === true) return badge('Worked', 'success');
+    if (log.ok === false) return badge('Failed', 'danger');
+    return log.kind === 'web-action' ? badge('Waiting for a game server', 'muted') : null;
+  }
+
+  // Someone in an entry: their name shows only their entries, and the icon next to it looks them up
+  function logPerson(panel, user, filterBy) {
+    const name = user.username ? `@${user.username}` : `#${user.userId}`;
+    const lookup = user.userId ? String(user.userId) : LOOKUP.test(user.username ?? '') ? user.username : null;
+    return element(
+      'span',
+      { class: 'srx-log-user' },
+      avatar(user.avatarUrl, user.username, 'srx-avatar srx-avatar-tiny'),
+      user.userId
+        ? element('button', { type: 'button', class: 'srx-log-user-name', 'aria-label': `Show only ${name}'s entries`, title: `Show only ${name}'s entries`, onClick: () => filterBy(user) }, name)
+        : element('span', { class: 'srx-log-user-name', text: name }),
+      lookup
+        ? appLink(experienceUrl(panel.universeId, 'users', { user: lookup }), { class: 'srx-log-lookup', 'aria-label': `Look up ${name}`, title: `Look up ${name}` }, icon('search', 14))
+        : null
+    );
+  }
+
+  function logItem(panel, log, filterBy) {
+    const category = LOG_CATEGORIES.find((item) => item.id === log.category) ?? { label: log.category, kind: 'muted' };
+    const level = log.category === 'system' ? LOG_LEVELS.find((item) => item.id === log.level) : null;
+    const meta = logMeta(log);
+    const times = numbers.format(log.count);
+    const arrow = () => element('span', { class: 'srx-log-arrow' }, icon('arrow', 14), element('span', { class: 'srx-visually-hidden', text: 'to' }));
+    const target = log.target ? logPerson(panel, log.target, filterBy) : null;
+    const people = [
+      log.actor ? logPerson(panel, log.actor, filterBy) : null,
+      // The arrow stays with who it points at when the line wraps
+      log.actor && target ? element('span', { class: 'srx-log-to' }, arrow(), target) : target,
+    ].filter(Boolean);
+    return element(
+      'li',
+      { class: 'srx-log', 'data-category': log.category, 'data-level': log.level },
+      element(
+        'div',
+        { class: 'srx-log-head' },
+        badge(category.label, category.kind),
+        level ? badge(...level.badge) : null,
+        meta ? element('span', { class: 'srx-log-meta', text: meta }) : null,
+        logOutcome(log),
+        element('span', { class: 'srx-log-time' }, when(log.at))
+      ),
+      element(
+        'p',
+        { class: 'srx-log-message' },
+        log.message,
+        // A spam report's count is already in its message
+        log.count > 1 && log.category !== 'incidents'
+          ? element(
+              'span',
+              { class: 'srx-log-count', title: `Happened ${times} times` },
+              element('span', { 'aria-hidden': 'true', text: `×${times}` }),
+              element('span', { class: 'srx-visually-hidden', text: `(${times} times)` })
+            )
+          : null
+      ),
+      people.length ? element('div', { class: 'srx-log-people' }, people) : null,
+      log.ok === false && log.error ? element('p', { class: 'srx-log-error', text: LOG_ERRORS[log.error] ?? log.error }) : null,
+      logMore(log)
+    );
+  }
+
+  // Filter chips that can be turned on and off. At least one stays on: turning off the last one turns them all back on.
+  function toggleGroup(labelText, items, selected, onChange) {
+    const labelId = nextId('toggles');
+    const chips = items.map((item) => {
+      const chip = element('button', { type: 'button', class: 'srx-toggle', 'aria-pressed': String(selected.has(item.id)) }, item.label);
+      chip.addEventListener('click', () => {
+        if (!selected.has(item.id)) selected.add(item.id);
+        else if (selected.size > 1) selected.delete(item.id);
+        else for (const other of items) selected.add(other.id);
+        for (const [index, other] of items.entries()) chips[index].setAttribute('aria-pressed', String(selected.has(other.id)));
+        onChange();
+      });
+      return chip;
+    });
+    return element(
+      'div',
+      { class: 'srx-log-filter-row' },
+      element('span', { id: labelId, class: 'srx-label', text: labelText }),
+      element('div', { class: 'srx-toggles', role: 'group', 'aria-labelledby': labelId }, chips)
+    );
+  }
+
+  function renderLogs({ panel, content, scope }) {
+    const owner = panel.data.me.permissions.manageConnection;
+    const categories = LOG_CATEGORIES.filter((category) => owner || !category.ownerOnly);
+    // Kept while the panel is open, so they're still there after looking someone up
+    const filters = (panel.memory.logs ??= {
+      categories: new Set(categories.map((category) => category.id)),
+      levels: new Set(LOG_LEVELS.map((level) => level.id)),
+      q: '',
+      user: null,
+      live: false,
+    });
+    const list = element('ul', { class: 'srx-list srx-logs' });
+    const status = element('div');
+    const more = button('Load more', { small: true, hidden: true });
+    // The entries on the page by ID, with what they were drawn from
+    const shown = new Map();
+    // Each entry's ID by its element
+    const idOf = new WeakMap();
+    let cursor = null;
+    let generation = 0;
+    let refreshing = false;
+    let retentionDays = 30;
+
+    const systemShown = () => filters.categories.has('system');
+    const unfiltered = () =>
+      filters.categories.size === categories.length && (!systemShown() || filters.levels.size === LOG_LEVELS.length) && !filters.q && !filters.user;
+
+    function query(extra = {}) {
+      const params = new URLSearchParams({ limit: '50', ...extra });
+      if (filters.categories.size < categories.length) params.set('category', [...filters.categories].join(','));
+      if (systemShown() && filters.levels.size < LOG_LEVELS.length) params.set('level', [...filters.levels].join(','));
+      if (filters.q) params.set('q', filters.q);
+      if (filters.user) params.set('userId', String(filters.user.userId));
+      return params;
+    }
+
+    function entryNode(log) {
+      const node = logItem(panel, log, filterBy);
+      shown.set(log.id, { node, drawn: JSON.stringify(log) });
+      idOf.set(node, log.id);
+      return node;
+    }
+
+    function emptyState() {
+      if (!unfiltered()) {
+        return card(muted('No entries match these filters.'), element('div', { class: 'srx-actions' }, button('Clear filters', { small: true, iconName: 'close', onClick: clearFilters })));
+      }
+      return card(
+        element('p', { class: 'srx-log-empty-title', text: 'No log entries yet' }),
+        muted(`Entries show up here once ${owner ? 'your' : 'the'} game runs SRX v3 with WebSettings.Enabled turned on.`),
+        muted(
+          `WebSettings.Logs in SRXAdminSettings turns each category on or off: SRX's own messages, moderation, help tickets, joins and leaves, and chat. All five are on by default.${owner ? '' : " SRX's own messages are only shown to the experience's owner."}`
+        ),
+        muted(retentionText())
+      );
+    }
+
+    const retentionText = () => `Entries are kept for ${retentionDays} days${owner ? ', and spam reports for 90' : ''}.`;
+    // Live only shows the newest page, so there's no "Load more" while it's on
+    const showMore = () => {
+      more.hidden = filters.live || !cursor;
+    };
+
+    async function load(reset) {
+      if (reset) {
+        generation += 1;
+        cursor = null;
+        fill(status, loading('Loading the logs…'));
+      }
+      const mine = generation;
+      // Where the page starts. Live moves it when it cuts the list back to the newest page.
+      const from = reset ? null : cursor;
+      clear.hidden = unfiltered();
+      more.disabled = true;
+      try {
+        const data = await api(`/experiences/${panel.universeId}/logs?${query(from ? { before: from } : {})}`);
+        if (!scope.alive || mine !== generation) return;
+        retentionDays = data.retentionDays ?? retentionDays;
+        note.textContent = `Newest first. ${retentionText()}`;
+        if (reset) {
+          shown.clear();
+          list.replaceChildren();
+        }
+        // An older page is only added if the list still ends where it started (Live wasn't turned on meanwhile)
+        if (reset || (!filters.live && cursor === from)) {
+          list.append(...data.logs.filter((log) => !shown.has(log.id)).map(entryNode));
+          cursor = data.nextCursor;
+        }
+        showMore();
+        fill(status, list.children.length ? null : emptyState());
+      } catch (err) {
+        if (scope.alive && mine === generation) fill(status, alertBox(err.message, 'error'));
+      }
+      more.disabled = false;
+    }
+
+    // Live: the newest page is drawn again in the server's order. Game servers send their entries every few seconds, so
+    // new ones can belong anywhere in it, not only on top, and spam reports move up when they're hit again. Entries that
+    // didn't change keep their element (and focus, and open details). Late entries can belong below it too, so only that
+    // page is shown while Live is on, and older ones are loaded once it's off, from where the page ends.
+    async function refreshNewest() {
+      if (refreshing) return;
+      refreshing = true;
+      const mine = generation;
+      try {
+        const data = await api(`/experiences/${panel.universeId}/logs?${query()}`);
+        if (!scope.alive || mine !== generation || !filters.live) return;
+        let next = list.firstElementChild;
+        for (const log of data.logs) {
+          const item = shown.get(log.id);
+          let node = item?.node;
+          if (!item || item.drawn !== JSON.stringify(log)) {
+            const open = item?.node.querySelector('.srx-log-more')?.open;
+            node = entryNode(log);
+            if (open) node.querySelector('.srx-log-more').open = true;
+            if (item) {
+              if (item.node === next) next = next.nextElementSibling;
+              item.node.remove();
+            }
+          }
+          if (node === next) next = next.nextElementSibling;
+          else list.insertBefore(node, next);
+        }
+        while (next) {
+          const following = next.nextElementSibling;
+          shown.delete(idOf.get(next));
+          next.remove();
+          next = following;
+        }
+        cursor = data.nextCursor;
+        showMore();
+        fill(status, list.children.length ? null : emptyState());
+        for (const time of list.querySelectorAll('.srx-log-time time')) time.textContent = relative(time.dateTime);
+      } catch {
+        // Tried again with the next tick
+      } finally {
+        refreshing = false;
+      }
+    }
+
+    // Shows only the entries of `user` (or everyone's again, for null)
+    function filterBy(user) {
+      filters.user = user && { userId: user.userId, username: user.username, avatarUrl: user.avatarUrl };
+      drawUserFilter();
+      load(true);
+      // The name that was clicked is gone with the old list
+      (filters.user ? userFilter.querySelector('button') : search.input).focus();
+    }
+
+    function clearFilters() {
+      for (const category of categories) filters.categories.add(category.id);
+      for (const level of LOG_LEVELS) filters.levels.add(level.id);
+      filters.q = '';
+      filters.user = null;
+      drawFilters();
+      load(true);
+      search.input.focus();
+    }
+
+    const search = textField('q', 'Search', {
+      type: 'search',
+      value: filters.q,
+      placeholder: 'Message, player or command',
+      extra: { maxlength: 100, spellcheck: 'false' },
+    });
+    let typing = null;
+    search.input.addEventListener('input', () => {
+      clearTimeout(typing);
+      typing = setTimeout(() => {
+        if (!scope.alive || search.value() === filters.q) return;
+        filters.q = search.value();
+        load(true);
+      }, SEARCH_DELAY);
+    });
+    scope.onDispose(() => clearTimeout(typing));
+
+    const userFilter = element('div', { class: 'srx-log-user-filter' });
+    function drawUserFilter() {
+      const { user } = filters;
+      userFilter.hidden = !user;
+      if (!user) return userFilter.replaceChildren();
+      const name = user.username ? `@${user.username}` : `#${user.userId}`;
+      fill(
+        userFilter,
+        avatar(user.avatarUrl, user.username, 'srx-avatar srx-avatar-tiny'),
+        element('span', {}, 'Only ', element('strong', { text: name })),
+        element(
+          'button',
+          { type: 'button', class: 'srx-log-user-clear', 'aria-label': `Show everyone's entries, not only ${name}'s`, title: "Show everyone's entries", onClick: () => filterBy(null) },
+          icon('close', 14)
+        )
+      );
+    }
+
+    const filterBox = element('div', { class: 'srx-card srx-log-filters' });
+    function drawFilters() {
+      const levels = toggleGroup('System levels', LOG_LEVELS, filters.levels, () => load(true));
+      levels.hidden = !systemShown();
+      search.input.value = filters.q;
+      drawUserFilter();
+      fill(
+        filterBox,
+        toggleGroup('Categories', categories, filters.categories, () => {
+          levels.hidden = !systemShown();
+          load(true);
+        }),
+        owner ? levels : null,
+        element('div', { class: 'srx-log-filter-row srx-log-search' }, search.node, userFilter)
+      );
+    }
+
+    const live = element(
+      'button',
+      { type: 'button', class: 'srx-toggle srx-live', 'aria-pressed': String(filters.live), title: 'Shows the newest entries and checks for new ones every 15 seconds. Turn it off to load older ones.' },
+      element('span', { class: 'srx-live-dot', 'aria-hidden': 'true' }),
+      'Live'
+    );
+    live.addEventListener('click', () => {
+      filters.live = !filters.live;
+      live.setAttribute('aria-pressed', String(filters.live));
+      showMore();
+      if (filters.live) refreshNewest();
+    });
+    scope.every(LIVE_EVERY, () => {
+      if (filters.live && !document.hidden) refreshNewest();
+    });
+    const onVisible = () => {
+      if (filters.live && !document.hidden) refreshNewest();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    scope.onDispose(() => document.removeEventListener('visibilitychange', onVisible));
+
+    const note = muted('Newest first.');
+    const clear = button('Clear filters', { small: true, iconName: 'close', hidden: true, onClick: clearFilters });
+    more.addEventListener('click', () => load(false));
+    drawFilters();
+    fill(
+      content,
+      section('Filters', filterBox),
+      section(
+        'Entries',
+        element(
+          'div',
+          { class: 'srx-section-tools' },
+          note,
+          element('div', { class: 'srx-actions' }, clear, live, button('Refresh', { small: true, iconName: 'refresh', onClick: () => load(true) }))
+        ),
+        status,
+        list,
+        more
+      )
+    );
+    load(true);
+  }
+
   // ---------- settings (owner) ----------
 
   function connectionCard(panel) {
@@ -1808,79 +2316,6 @@
         section('Disconnect', disconnectCard(panel))
       );
     draw();
-  }
-
-  // ---------- incidents (owner) ----------
-
-  function renderIncidents({ panel, content, scope }) {
-    const rows = element('tbody');
-    const status = element('div', { class: 'srx-table-status' });
-    const more = button('Load more', { small: true, hidden: true });
-    let before = null;
-
-    async function load(reset) {
-      if (reset) {
-        before = null;
-        rows.replaceChildren();
-      }
-      more.disabled = true;
-      fill(status, loading('Loading incidents…'));
-      try {
-        const params = new URLSearchParams({ limit: '50', ...(before ? { before } : {}) });
-        const data = await api(`/experiences/${panel.universeId}/incidents?${params}`);
-        if (!scope.alive) return;
-        rows.append(
-          ...data.incidents.map((incident) =>
-            element(
-              'tr',
-              {},
-              element('td', {}, when(incident.lastAt)),
-              element('td', {}, userLink(panel, incident.robloxId, incident.robloxUsername)),
-              element('td', { class: 'srx-mono', text: incident.route ?? '—' }),
-              element('td', { class: 'srx-number', text: numbers.format(incident.hits) }),
-              element('td', {}, incident.details?.kicked ? badge('Kicked', 'danger') : badge('No', 'muted')),
-              element('td', { class: 'srx-mono', title: incident.jobId ?? null, text: shortJob(incident.jobId) }),
-              element('td', {}, when(incident.firstAt))
-            )
-          )
-        );
-        before = data.nextBefore;
-        more.hidden = !before;
-        fill(status, rows.children.length ? null : card(muted('No players have been caught spamming the SRX remotes.')));
-      } catch (err) {
-        if (scope.alive) fill(status, alertBox(err.message, 'error'));
-      }
-      more.disabled = false;
-    }
-
-    more.addEventListener('click', () => load(false));
-    const headings = ['Last hit', 'Player', 'Remote', 'Calls', 'Kicked', 'Server', 'First hit'];
-    fill(
-      content,
-      section(
-        'Remote spam',
-        element(
-          'div',
-          { class: 'srx-section-tools' },
-          muted("Players SRX's rate limiter caught spamming its remotes in your game. Kept for 90 days."),
-          button('Refresh', { small: true, iconName: 'refresh', onClick: () => load(true) })
-        ),
-        element(
-          'div',
-          { class: 'srx-table-wrap' },
-          element(
-            'table',
-            { class: 'srx-table' },
-            element('caption', { class: 'srx-visually-hidden', text: 'Remote spam incidents, newest first' }),
-            element('thead', {}, element('tr', {}, headings.map((heading) => element('th', { scope: 'col', text: heading })))),
-            rows
-          )
-        ),
-        status,
-        more
-      )
-    );
-    load(true);
   }
 
   // ---------- starting up ----------

@@ -1,5 +1,6 @@
 /* The SRX Web Panel (/srx). The experience panel has two looks, matching the in-game SRX panel the player picked:
-   V2 ([data-ui='v2']) and V3 ([data-ui='v3']). The experience list, the incident log and dialogs outside a panel use V3. */
+   V2 ([data-ui='v2']) and V3 ([data-ui='v3']). The experience list, the website owner's logs and dialogs outside a panel
+   use V3. */
 
 @font-face {
   font-family: 'Inter';
@@ -987,7 +988,386 @@ textarea.srx-input {
   color: var(--danger);
 }
 
-/* ---------- logging in, the experience list and the incident log ---------- */
+/* ---------- logs: the experience's Logs tab ---------- */
+
+.srx-log-filters {
+  gap: 0.9rem;
+}
+
+.srx-log-filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.85rem;
+  min-width: 0;
+}
+
+/* Lines the chips of each row up */
+.srx-log-filter-row > .srx-label {
+  min-width: 7rem;
+}
+
+.srx-toggles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+/* A filter that's on or off (aria-pressed) */
+.srx-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-height: 2rem;
+  padding: 0.3rem 0.8rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.84rem;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.srx-toggle:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.srx-toggle[aria-pressed='true'] {
+  border-color: color-mix(in srgb, var(--accent) 70%, transparent);
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: var(--text);
+}
+
+/* On and off are told apart by more than colour: a filled dot or an empty ring */
+.srx-toggles .srx-toggle::before {
+  content: '';
+  flex-shrink: 0;
+  width: 0.5rem;
+  height: 0.5rem;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+}
+
+.srx-toggles .srx-toggle[aria-pressed='true']::before {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.srx .srx-toggle:focus-visible,
+.srx .srx-log-user-filter :focus-visible,
+.srx .srx-log-lookup:focus-visible {
+  border-radius: 999px;
+}
+
+.srx-live-dot {
+  flex-shrink: 0;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.srx-live[aria-pressed='true'] {
+  border-color: color-mix(in srgb, var(--success) 60%, transparent);
+  background: color-mix(in srgb, var(--success) 14%, transparent);
+}
+
+.srx-live[aria-pressed='true'] .srx-live-dot {
+  background: var(--success);
+  animation: srx-live 1.6s ease-out infinite;
+}
+
+@keyframes srx-live {
+  from {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--success) 60%, transparent);
+  }
+  to {
+    box-shadow: 0 0 0 6px transparent;
+  }
+}
+
+.srx-log-search {
+  align-items: end;
+}
+
+.srx-log-search .srx-field {
+  flex: 1 1 16rem;
+  max-width: 30rem;
+}
+
+/* The dark calendar and clear buttons in the search and date boxes */
+.srx-input[type='search'],
+.srx-input[type='datetime-local'] {
+  color-scheme: dark;
+}
+
+.srx-log-user-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-height: 2.5rem;
+  max-width: 100%;
+  padding: 0.25rem 0.3rem 0.25rem 0.35rem;
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  font-size: 0.88rem;
+}
+
+.srx-log-user-filter > span:not(.srx-avatar) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.srx-log-user-clear {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 1.9rem;
+  height: 1.9rem;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.srx-log-user-clear:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.srx-logs {
+  gap: 0.5rem;
+}
+
+.srx-log {
+  display: grid;
+  gap: 0.45rem;
+  min-width: 0;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--card-border);
+  border-radius: var(--card-radius);
+  background: var(--surface);
+}
+
+/* Warnings and errors get a stripe down their side */
+.srx-log[data-level='warning'] {
+  box-shadow: inset 3px 0 0 var(--warning);
+}
+
+.srx-log[data-level='error'] {
+  box-shadow: inset 3px 0 0 var(--danger);
+}
+
+.srx-log p {
+  margin: 0;
+}
+
+.srx-log-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.5rem;
+}
+
+.srx-log-meta {
+  color: var(--muted);
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.srx-log-time {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.srx-log-message {
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+/* ×N for something that happened more than once */
+.srx-log-count {
+  display: inline-block;
+  margin-left: 0.45rem;
+  padding: 0.05rem 0.45rem;
+  border-radius: 999px;
+  background: var(--surface-hover);
+  color: var(--text);
+  font-size: 0.78rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.srx-log-people {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.4rem;
+  min-width: 0;
+}
+
+.srx-log-user,
+.srx-log-to {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.srx-avatar-tiny {
+  width: 1.6rem;
+  height: 1.6rem;
+  font-size: 0.72rem;
+}
+
+.srx-log-user-name {
+  min-width: 0;
+  padding: 0.1rem 0;
+  overflow: hidden;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.88rem;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+button.srx-log-user-name {
+  color: var(--accent);
+  cursor: pointer;
+}
+
+button.srx-log-user-name:hover {
+  text-decoration: underline;
+}
+
+.srx-log-lookup {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: 50%;
+  color: var(--muted);
+}
+
+.srx-log-lookup:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.srx-log-arrow {
+  display: inline-flex;
+  padding: 0 0.15rem;
+  color: var(--muted);
+}
+
+.srx-log .srx-log-error {
+  padding: 0.35rem 0.6rem;
+  border-left: 3px solid var(--danger);
+  border-radius: 0 6px 6px 0;
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  color: color-mix(in srgb, var(--danger) 30%, var(--text));
+  font-size: 0.88rem;
+  overflow-wrap: anywhere;
+}
+
+.srx-log-more summary {
+  width: fit-content;
+  color: var(--accent);
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.srx-log-more-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+  padding: 0.75rem 0.85rem;
+  border: 1px solid var(--line);
+  border-radius: var(--card-radius);
+  background: rgba(0, 0, 0, 0.22);
+}
+
+.srx-log .srx-log-label {
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.srx-log-fields {
+  gap: 0.3rem 1.1rem;
+  font-size: 0.88rem;
+}
+
+/* Stack traces and other text on more than one line */
+.srx-log-code {
+  max-height: 18rem;
+  padding: 0.6rem 0.75rem;
+  overflow: auto;
+  font-size: 0.8rem;
+  line-height: 1.5;
+}
+
+.srx-log-empty-title {
+  margin: 0;
+  font-weight: 700;
+}
+
+/* ---------- logs: the website owner's filters (/srx/admin) ---------- */
+
+.srx-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
+  align-items: end;
+  gap: 0.75rem 1rem;
+  padding: 1rem 1.15rem;
+  border: 1px solid var(--card-border);
+  border-radius: var(--card-radius);
+  background: var(--surface);
+}
+
+/* Lists, text and date boxes all the same height, so their labels line up */
+.srx-filters .srx-input {
+  height: 2.6rem;
+  min-width: 0;
+}
+
+.srx-filters .srx-select {
+  width: 100%;
+}
+
+.srx-filters-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.5rem;
+}
+
+/* ---------- logging in, the experience list and the website owner's logs ---------- */
 
 .srx-login,
 .srx-notice {
@@ -1624,13 +2004,42 @@ a.srx-experience:hover {
 
 [data-ui='v2'] .srx-external,
 [data-ui='v2'] .srx-user-link,
-[data-ui='v2'] .srx-details summary {
+[data-ui='v2'] .srx-details summary,
+[data-ui='v2'] button.srx-log-user-name,
+[data-ui='v2'] .srx-log-more summary {
   color: #ffffff;
   text-decoration: underline;
 }
 
 [data-ui='v2'] .srx-stat-icon {
   background: rgba(255, 255, 255, 0.14);
+}
+
+[data-ui='v2'] .srx-toggle {
+  border-color: rgba(255, 255, 255, 0.35);
+  border-radius: 8px;
+  background: var(--surface);
+  color: #ffffff;
+}
+
+[data-ui='v2'] .srx-toggle:hover {
+  background: var(--surface-hover);
+}
+
+/* Like the open section in the V2 nav: white, with black text */
+[data-ui='v2'] .srx-toggle[aria-pressed='true'] {
+  border-color: #ffffff;
+  background: #ffffff;
+  color: #000000;
+}
+
+[data-ui='v2'] .srx-toggles .srx-toggle[aria-pressed='true']::before {
+  border-color: #000000;
+  background: #000000;
+}
+
+.srx [data-ui='v2'] .srx-toggle:focus-visible {
+  border-radius: 8px;
 }
 
 /* ---------- messages and dialogs ---------- */
@@ -1902,6 +2311,20 @@ a.srx-experience:hover {
 
   .srx-permissions-wide li > span {
     grid-column: 2;
+  }
+
+  .srx-log {
+    padding: 0.65rem 0.75rem;
+  }
+
+  /* Each filter's name goes above its chips */
+  .srx-log-filter-row > .srx-label {
+    flex-basis: 100%;
+    min-width: 0;
+  }
+
+  .srx-filters {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .srx-login,

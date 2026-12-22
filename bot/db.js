@@ -5,8 +5,9 @@ const mongoose = require('mongoose');
 //   links, tickets and their transcripts (deleted after their retention period), the home page's products, and the SRX
 //   Web Panel's experiences, staff and action queue. bot/index.js connects to it, and models made with
 //   `mongoose.model(...)` use it.
-// - `azuredb` (Azure DocumentDB, 32 GB) keeps history that only grows: SRX infractions from every connected experience
-//   and the SRX rate-limit incident log. Models made with `archive.model(...)` use it.
+// - `azuredb` (Azure DocumentDB, 32 GB) keeps the big history: SRX infractions and logs from every connected experience
+//   (logs for 30 days, up to a limit per experience) and the SRX rate-limit logs. Models made with `archive.model(...)`
+//   use it.
 // Without `azuredb`, everything is kept in `mongodb`.
 const ARCHIVE_DB_NAME = 'srstudios';
 

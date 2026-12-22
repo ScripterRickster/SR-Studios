@@ -2,6 +2,7 @@ const SrxStaff = require('../../models/SrxStaff');
 const SrxInfraction = require('../../models/SrxInfraction');
 const SrxAction = require('../../models/SrxAction');
 const { createCache } = require('./access');
+const { logActionResult } = require('./logs');
 const { isObject, list, bool, parseId, parseInteger, clip, colour, assetId, fraction, uiVersion, isInfractionId } = require('./validate');
 
 const MINUTE = 60 * 1000;
@@ -302,8 +303,8 @@ const claimableFilter = (universeId, now) => ({
   $or: [{ status: 'pending' }, { status: 'claimed', leaseUntil: { $lt: now } }],
 });
 
-// Marks the action matching `filter` as completed or failed. A failed action's infraction didn't happen (unless Open
-// Cloud already applied it), and a failed deletion leaves its infraction in place.
+// Marks the action matching `filter` as completed or failed, in its log entry too. A failed action's infraction didn't
+// happen (unless Open Cloud already applied it), and a failed deletion leaves its infraction in place.
 async function finishAction(filter, { ok, error = null, result = null }, now) {
   const action = await SrxAction.findOneAndUpdate(
     filter,
@@ -327,6 +328,7 @@ async function finishAction(filter, { ok, error = null, result = null }, now) {
       await SrxInfraction.updateOne({ universeId: action.universeId, infractionId, deletedAt: null }, { $set: { deletedAt: now } });
     }
   }
+  if (action) await logActionResult(action);
   return action;
 }
 

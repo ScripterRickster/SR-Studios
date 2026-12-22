@@ -9,6 +9,7 @@ const { usesArchive } = require('../../db');
 const { fromOtherSite } = require('../auth');
 const access = require('./access');
 const records = require('./records');
+const logs = require('./logs');
 const openCloud = require('./openCloud');
 const { getSrxSession, isSiteOwner, isBrowserRateLimited } = require('./auth');
 const {
@@ -18,7 +19,18 @@ const {
   encryptSecret,
   isEncryptionConfigured,
 } = require('./crypto');
-const { RequestError, badRequest, isObject, parseId, parseInteger, cleanText, isUsername, isInfractionId } = require('./validate');
+const {
+  RequestError,
+  badRequest,
+  isObject,
+  parseId,
+  parseInteger,
+  cleanText,
+  isUsername,
+  isInfractionId,
+  isJobId,
+  escapeRegExp,
+} = require('./validate');
 
 const BODY_LIMIT = '32kb';
 const BANS_PAGE = 50;
@@ -26,6 +38,7 @@ const MAX_QUEUED = 200;
 const MAX_INFRACTIONS = 200;
 const ACTION_TYPES = ['ban', 'unban', 'kick', 'warn', 'announce', 'lookup', 'deleteInfraction'];
 const INCIDENT_SOURCES = ['web', 'web-login', 'game-api', 'game-auth', 'game-remote'];
+const LIMITER_NAME = /^[a-z0-9-]{1,40}$/;
 const OPEN_CLOUD_KEY = /^[A-Za-z0-9+/=._-]{20,4000}$/;
 const GUID = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/i;
 const NO_OPEN_CLOUD = { bans: false, datastores: false, messaging: false };
@@ -263,7 +276,8 @@ async function refreshDetails(experience) {
   return { ...experience, name: universe.name, creator: universe.creator, rootPlaceId: universe.rootPlaceId };
 }
 
-function incidentJson(incident, { full = false } = {}) {
+// An incident for the website owner's logs, with the Discord account and the IP hash involved
+function incidentJson(incident) {
   return {
     id: String(incident._id),
     source: incident.source,
@@ -271,11 +285,11 @@ function incidentJson(incident, { full = false } = {}) {
     route: incident.route ?? null,
     robloxId: incident.robloxId ?? null,
     robloxUsername: incident.robloxUsername ?? null,
-    ...(full ? { discordId: incident.discordId ?? null } : {}),
+    discordId: incident.discordId ?? null,
     universeId: incident.universeId ?? null,
     experienceName: incident.experienceName ?? null,
     jobId: incident.jobId ?? null,
-    ...(full ? { ipHash: incident.ipHash ?? null } : {}),
+    ipHash: incident.ipHash ?? null,
     hits: incident.hits ?? 0,
     firstAt: iso(incident.firstAt),
     lastAt: iso(incident.lastAt),
@@ -283,15 +297,60 @@ function incidentJson(incident, { full = false } = {}) {
   };
 }
 
-// ?before=<ISO date>&limit=n for the incident logs
+// A date sent as ?<name>=<ISO date>, or null when there's none
+function dateParam(query, name) {
+  const value = query[name];
+  if (value === undefined || value === '') return null;
+  const date = typeof value === 'string' && value.length <= 40 ? new Date(value) : null;
+  if (!date || Number.isNaN(date.getTime())) throw badRequest(`${name} must be a date.`);
+  return date;
+}
+
+// The filters of the website owner's logs: ?source=&user=&experience=&limiter=&since=&until=&q=. The time range is
+// when the incidents were last hit.
+function incidentFilter(query) {
+  const given = (name) => query[name] !== undefined && query[name] !== '';
+  const filter = {};
+  const and = [];
+  if (given('source')) {
+    if (!INCIDENT_SOURCES.includes(query.source)) throw badRequest('Unknown source.');
+    filter.source = query.source;
+  }
+  if (given('user')) {
+    const user = typeof query.user === 'string' ? query.user.trim() : '';
+    const userId = parseId(user);
+    if (!userId && !isUsername(user)) throw badRequest('user must be a Roblox username or user ID.');
+    const byName = { robloxUsername: { $regex: `^${escapeRegExp(user)}$`, $options: 'i' } };
+    // Digits can be someone's username too
+    and.push(userId ? { $or: [{ robloxId: String(userId) }, byName] } : byName);
+  }
+  if (given('experience')) {
+    filter.universeId = parseId(query.experience);
+    if (!filter.universeId) throw badRequest('experience must be a universe ID.');
+  }
+  if (given('limiter')) {
+    if (typeof query.limiter !== 'string' || !LIMITER_NAME.test(query.limiter)) throw badRequest('Unknown limiter.');
+    filter.limiter = query.limiter;
+  }
+  const since = dateParam(query, 'since');
+  const until = dateParam(query, 'until');
+  if (since && until && since > until) throw badRequest('since must be before until.');
+  if (since || until) filter.lastAt = { ...(since ? { $gte: since } : {}), ...(until ? { $lte: until } : {}) };
+  const search = cleanText(query.q, 100, 'The search');
+  if (search) {
+    const pattern = { $regex: escapeRegExp(search), $options: 'i' };
+    and.push({ $or: [{ route: pattern }, { limiter: pattern }, { robloxUsername: pattern }] });
+  }
+  if (and.length) filter.$and = and;
+  return filter;
+}
+
+// ?before=<ISO date>&limit=n for the website owner's logs
 function incidentPage(query, filter) {
   const limit = query.limit === undefined ? 50 : parseInteger(query.limit, 1, 100);
   if (limit === null) throw badRequest('limit must be a whole number from 1 to 100.');
-  if (query.before !== undefined) {
-    const before = typeof query.before === 'string' && query.before.length <= 40 ? new Date(query.before) : null;
-    if (!before || Number.isNaN(before.getTime())) throw badRequest('before must be a date.');
-    filter.lastAt = { $lt: before };
-  }
+  const before = dateParam(query, 'before');
+  if (before) filter.lastAt = { ...filter.lastAt, $lt: before };
   return SrxIncident.find(filter)
     .sort({ lastAt: -1 })
     .limit(limit + 1)
@@ -300,6 +359,37 @@ function incidentPage(query, filter) {
       incidents: incidents.slice(0, limit),
       nextBefore: incidents.length > limit ? iso(incidents[limit - 1].lastAt) : null,
     }));
+}
+
+// The filters of an experience's Logs page: ?category=&level=&q=&userId=&jobId=&before=&limit=. Categories the viewer
+// can't see (`visible` are the ones they can) are left out without a word.
+function logFilters(query, visible) {
+  const listParam = (name, allowed) => {
+    const value = query[name];
+    if (value === undefined || value === '') return null;
+    const items = typeof value === 'string' && value.length <= 200 ? value.split(',').map((item) => item.trim()) : [''];
+    if (!items.every((item) => allowed.includes(item))) throw badRequest(`${name} must be a list of: ${allowed.join(', ')}.`);
+    return [...new Set(items)];
+  };
+  const categories = (listParam('category', [...logs.CATEGORIES, logs.INCIDENTS]) ?? visible).filter((category) => visible.includes(category));
+  const levels = listParam('level', logs.LEVELS);
+  const given = (name) => query[name] !== undefined && query[name] !== '';
+  const userId = given('userId') ? parseId(query.userId) : null;
+  if (given('userId') && !userId) throw badRequest('userId must be a Roblox user ID.');
+  if (given('jobId') && !isJobId(query.jobId)) throw badRequest('jobId must be the job ID of a game server.');
+  const before = given('before') ? logs.parseCursor(query.before) : null;
+  if (given('before') && !before) throw badRequest('Invalid cursor.');
+  const limit = query.limit === undefined ? 50 : parseInteger(query.limit, 1, 100);
+  if (limit === null) throw badRequest('limit must be a whole number from 1 to 100.');
+  return {
+    categories,
+    levels,
+    search: cleanText(query.q, 100, 'The search'),
+    userId,
+    jobId: given('jobId') ? query.jobId : null,
+    before,
+    limit,
+  };
 }
 
 // The browser API of the SRX Web Panel (section 4 of the SRX Web Panel spec), for /api/srx. `unconnected` and
@@ -377,6 +467,7 @@ function createPanelRouter(limiters, { unconnected, keyHashes } = {}) {
       actor: { userId: user.userId, username: user.username },
       createdAt: now,
     });
+    await logs.logWebAction(action.toObject());
     return action.toObject();
   }
 
@@ -684,6 +775,7 @@ function createPanelRouter(limiters, { unconnected, keyHashes } = {}) {
       createdAt: now,
     });
     console.log(`SRX Web Panel: ${user.username} sent ${type}${target ? ` for ${target.username}` : ''} to experience ${universeId}`);
+    await logs.logWebAction(action.toObject());
 
     if (!servers.length && !params.appliedViaCloud) {
       warning ??= 'No game servers are running right now, so this will happen when one starts.';
@@ -704,6 +796,22 @@ function createPanelRouter(limiters, { unconnected, keyHashes } = {}) {
 
   router.delete('/experiences/:universeId/infractions/:infractionId', experienceRoute, async (req, res) => {
     res.json({ ok: true, action: records.webAction(await deleteInfraction(res.locals, req.params.infractionId)) });
+  });
+
+  // The experience's logs, newest first. SRX's own messages and the players caught spamming its remotes are only for the
+  // experience's owner.
+  router.get('/experiences/:universeId/logs', experienceRoute, async (req, res) => {
+    const { experience, permissions } = res.locals;
+    const visible = logs.categoriesFor(permissions.manageConnection);
+    const page = await logs.findLogs(experience.universeId, logFilters(req.query, visible));
+    const avatars = await orEmpty(access.getAvatars(page.logs.flatMap((log) => [log.actor?.userId, log.target?.userId]).filter(Boolean)));
+    const withAvatar = (user) => user && { ...user, avatarUrl: avatars.get(user.userId) ?? null };
+    res.json({
+      logs: page.logs.map((log) => ({ ...log, actor: withAvatar(log.actor), target: withAvatar(log.target) })),
+      nextCursor: page.nextCursor,
+      categories: visible,
+      retentionDays: logs.RETENTION_DAYS,
+    });
   });
 
   // Replaces the connection key. Game servers using the old one can't connect any more.
@@ -765,19 +873,11 @@ function createPanelRouter(limiters, { unconnected, keyHashes } = {}) {
     res.json({ configured: false, available: isEncryptionConfigured(), last4: null, permissions: { ...NO_OPEN_CLOUD } });
   });
 
-  // Players caught spamming the experience's remotes. Discord IDs and IP hashes are left out.
-  router.get('/experiences/:universeId/incidents', experienceRoute, requireOwner, async (req, res) => {
-    const page = await incidentPage(req.query, { universeId: res.locals.experience.universeId, source: 'game-remote' });
-    res.json({ incidents: page.incidents.map((incident) => incidentJson(incident)), nextBefore: page.nextBefore });
-  });
-
-  // Every incident, for the website owner
+  // Every incident, for the website owner's logs (/srx/admin)
   router.get('/admin/incidents', async (req, res) => {
-    if (!(await isSiteOwner(req))) throw new RequestError(403, 'forbidden', 'Only the owner of this website can see the incident log.');
-    const { source } = req.query;
-    if (source !== undefined && source !== '' && !INCIDENT_SOURCES.includes(source)) throw badRequest('Unknown source.');
-    const page = await incidentPage(req.query, source ? { source } : {});
-    res.json({ incidents: page.incidents.map((incident) => incidentJson(incident, { full: true })), nextBefore: page.nextBefore });
+    if (!(await isSiteOwner(req))) throw new RequestError(403, 'forbidden', 'Only the owner of this website can see these logs.');
+    const page = await incidentPage(req.query, incidentFilter(req.query));
+    res.json({ incidents: page.incidents.map((incident) => incidentJson(incident)), nextBefore: page.nextBefore });
   });
 
   router.use((req, res) => res.status(404).json({ error: 'not_found', message: 'There is no such endpoint.' }));

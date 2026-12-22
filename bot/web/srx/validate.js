@@ -4,6 +4,9 @@ const ID = /^\d{1,20}$/;
 const USERNAME = /^[A-Za-z0-9_]{3,20}$/;
 const COLOUR = /^#[0-9a-f]{6}$/i;
 const INFRACTION_ID = /^[A-Za-z0-9{}_-]{1,64}$/;
+const LOG_ID = /^[A-Za-z0-9_-]{8,64}$/;
+// A game server's job ID ("studio" when it runs in Roblox Studio)
+const JOB_ID = /^[\x21-\x7e]{1,64}$/;
 const ASSET_ID = /^(?:rbxassetid:\/\/)?(\d{1,20})$/;
 // Control characters. Longer text keeps its line breaks and tabs.
 const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g;
@@ -56,9 +59,30 @@ function cleanText(value, max, what, { required = false, multiline = false } = {
   return text;
 }
 
+// A flat object a game sent (like the details of a log entry): up to `maxKeys` of its keys whose values are text (cut to
+// `maxText` characters), numbers or true/false, anything else left out. Keys are cut to 32 characters, with dots and a
+// leading $ turned into _, as the database would take them for paths and operators. Null when nothing is left.
+function flatObject(value, maxKeys, maxText) {
+  if (!isObject(value)) return null;
+  const fields = [];
+  for (const [name, item] of Object.entries(value)) {
+    if (fields.length >= maxKeys) break;
+    const key = clip(name, 32).replace(/\./g, '_').replace(/^\$/, '_');
+    if (!key) continue;
+    if (typeof item === 'string') fields.push([key, clip(item, maxText, { multiline: true })]);
+    else if (typeof item === 'boolean' || Number.isFinite(item)) fields.push([key, item]);
+  }
+  return fields.length ? Object.fromEntries(fields) : null;
+}
+
 const isUsername = (value) => typeof value === 'string' && USERNAME.test(value);
 const isInfractionId = (value) => typeof value === 'string' && INFRACTION_ID.test(value);
+const isLogId = (value) => typeof value === 'string' && LOG_ID.test(value);
+const isJobId = (value) => typeof value === 'string' && JOB_ID.test(value);
 const colour = (value) => (typeof value === 'string' && COLOUR.test(value) ? value.toLowerCase() : null);
+
+// Text to search for as it is, in a database regular expression
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // A Roblox asset ID as a string of digits, or '' for none
 function assetId(value) {
@@ -85,9 +109,13 @@ module.exports = {
   parseInteger,
   clip,
   cleanText,
+  flatObject,
   isUsername,
   isInfractionId,
+  isLogId,
+  isJobId,
   colour,
+  escapeRegExp,
   assetId,
   fraction,
   uiVersion,
