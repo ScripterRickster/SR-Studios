@@ -1,0 +1,801 @@
+const crypto = require('node:crypto');
+const express = require('express');
+const SrxExperience = require('../../models/SrxExperience');
+const SrxStaff = require('../../models/SrxStaff');
+const SrxInfraction = require('../../models/SrxInfraction');
+const SrxAction = require('../../models/SrxAction');
+const SrxIncident = require('../../models/SrxIncident');
+const { usesArchive } = require('../../db');
+const { fromOtherSite } = require('../auth');
+const access = require('./access');
+const records = require('./records');
+const openCloud = require('./openCloud');
+const { getSrxSession, isSiteOwner, isBrowserRateLimited } = require('./auth');
+const {
+  generateConnectionKey,
+  hashConnectionKey,
+  connectionKeyPrefix,
+  encryptSecret,
+  isEncryptionConfigured,
+} = require('./crypto');
+const { RequestError, badRequest, isObject, parseId, parseInteger, cleanText, isUsername, isInfractionId } = require('./validate');
+
+const BODY_LIMIT = '32kb';
+const BANS_PAGE = 50;
+const MAX_QUEUED = 200;
+const MAX_INFRACTIONS = 200;
+const ACTION_TYPES = ['ban', 'unban', 'kick', 'warn', 'announce', 'lookup', 'deleteInfraction'];
+const INCIDENT_SOURCES = ['web', 'web-login', 'game-api', 'game-auth', 'game-remote'];
+const OPEN_CLOUD_KEY = /^[A-Za-z0-9+/=._-]{20,4000}$/;
+const GUID = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/i;
+const NO_OPEN_CLOUD = { bans: false, datastores: false, messaging: false };
+const VERBS = { ban: 'ban players', unban: 'unban players', kick: 'kick players', warn: 'warn players', announce: 'make announcements' };
+
+const iso = (date) => (date ? new Date(date).toISOString() : null);
+const notFound = () =>
+  new RequestError(404, 'not_found', "This experience isn't connected to the SRX Web Panel, or you can't use the panel for it.");
+// Lookups that fail only take away extra details, like avatars
+const orEmpty = (promise) => promise.catch(() => new Map());
+
+function onlineSummary(experience, now) {
+  const servers = records.freshServers(experience, now);
+  return { servers: servers.length, players: servers.reduce((total, server) => total + (server.playerCount || 0), 0) };
+}
+
+const openCloudSummary = (experience) => ({
+  configured: Boolean(experience.openCloud?.encryptedKey),
+  available: isEncryptionConfigured(),
+  last4: experience.openCloud?.encryptedKey ? experience.openCloud.last4 ?? null : null,
+  permissions: experience.openCloud?.encryptedKey ? { ...NO_OPEN_CLOUD, ...experience.openCloud.permissions } : { ...NO_OPEN_CLOUD },
+});
+
+const creatorJson = (creator) => (creator?.type ? { type: creator.type, id: creator.id ?? null, name: creator.name ?? '' } : null);
+
+// A user ID or username typed on the website, as the Roblox user it belongs to
+async function findUser(query) {
+  const text = typeof query === 'string' ? query.trim() : '';
+  let user = null;
+  const id = parseId(text);
+  if (id) {
+    user = await access.getUserProfile(id);
+  } else if (isUsername(text)) {
+    const found = await access.getUserByName(text);
+    user = found && (await access.getUserProfile(found.userId));
+  } else {
+    throw badRequest('Enter a Roblox username or user ID.');
+  }
+  if (!user) throw new RequestError(404, 'user_not_found', "There's no Roblox user with that username or ID.");
+  return user;
+}
+
+// Ban details in the shape the panel shows them
+function banJson({ userId = null, startTime, durationSeconds, displayReason, privateReason, staff = null, excludeAltAccounts = null }) {
+  const start = startTime ? new Date(startTime) : null;
+  const valid = start && !Number.isNaN(start.getTime());
+  return {
+    userId,
+    startTime: valid ? start.toISOString() : null,
+    durationSeconds: durationSeconds > 0 ? durationSeconds : null,
+    expiresAt: valid && durationSeconds > 0 ? new Date(start.getTime() + durationSeconds * 1000).toISOString() : null,
+    displayReason: displayReason ?? '',
+    privateReason: privateReason ?? '',
+    staff,
+    excludeAltAccounts,
+  };
+}
+
+const robloxBan = (userId, restriction) =>
+  banJson({
+    userId,
+    startTime: restriction.startTime,
+    durationSeconds: openCloud.parseDuration(restriction.duration),
+    displayReason: restriction.displayReason,
+    privateReason: restriction.privateReason,
+    excludeAltAccounts: restriction.excludeAltAccounts ?? null,
+  });
+
+const mirrorBan = (infraction) =>
+  banJson({
+    userId: infraction.targetId,
+    startTime: infraction.time * 1000,
+    durationSeconds: infraction.durationSeconds,
+    displayReason: infraction.reason,
+    privateReason: infraction.privateReason,
+    staff: infraction.staffId ? { userId: infraction.staffId, username: null } : null,
+    excludeAltAccounts: infraction.excludeAltAccounts ?? null,
+  });
+
+// Fills in names and avatars of banned players and the staff who banned them
+async function addBanNames(bans) {
+  const ids = bans.flatMap((ban) => [ban.userId, ban.staff?.userId]).filter(Boolean);
+  const [users, avatars] = await Promise.all([orEmpty(access.getUsers(ids)), orEmpty(access.getAvatars(bans.map((ban) => ban.userId)))]);
+  return bans.map((ban) => ({
+    ...ban,
+    username: users.get(ban.userId)?.username ?? null,
+    displayName: users.get(ban.userId)?.displayName ?? null,
+    avatarUrl: avatars.get(ban.userId) ?? null,
+    staff: ban.staff && { userId: ban.staff.userId, username: users.get(ban.staff.userId)?.username ?? null },
+  }));
+}
+
+// Active bans from Roblox (needs an Open Cloud key that can read bans). Cursors start with "r:".
+async function robloxBans(experience, apiKey, cursor) {
+  const page = await openCloud.listRestrictions(apiKey, experience.universeId, cursor.startsWith('r:') ? cursor.slice(2) : '');
+  const bans = (Array.isArray(page?.userRestrictions) ? page.userRestrictions : [])
+    .map((item) => ({ userId: parseId(String(item?.user ?? '').replace(/^users\//, '')), restriction: item?.gameJoinRestriction }))
+    .filter(({ userId, restriction }) => userId && restriction?.active)
+    .map(({ userId, restriction }) => robloxBan(userId, restriction));
+  // Roblox doesn't say who banned someone, so it's taken from their latest ban in the SRX records
+  const latest = await SrxInfraction.aggregate([
+    { $match: { universeId: experience.universeId, targetId: { $in: bans.map((ban) => ban.userId) }, type: 'Ban', deletedAt: null } },
+    { $sort: { time: -1 } },
+    { $group: { _id: '$targetId', staffId: { $first: '$staffId' } } },
+  ]);
+  const staff = new Map(latest.map((item) => [item._id, item.staffId]));
+  for (const ban of bans) if (staff.get(ban.userId)) ban.staff = { userId: staff.get(ban.userId), username: null };
+  const nextToken = typeof page?.nextPageToken === 'string' && page.nextPageToken ? page.nextPageToken : null;
+  return { source: 'roblox', bans: await addBanNames(bans), nextCursor: nextToken ? `r:${nextToken}` : null };
+}
+
+// Active bans worked out from the SRX records: players whose latest ban or unban is a ban that hasn't ended. Cursors
+// start with "s:".
+async function srxBans(experience, cursor) {
+  const offset = (cursor.startsWith('s:') && parseInteger(cursor.slice(2), 0, 1_000_000)) || 0;
+  const bans = SrxInfraction.aggregate([
+    { $match: { universeId: experience.universeId, type: { $in: ['Ban', 'Unban'] }, deletedAt: null } },
+    { $sort: { targetId: 1, time: -1 } },
+    { $group: { _id: '$targetId', latest: { $first: '$$ROOT' } } },
+    { $match: { 'latest.type': 'Ban', $or: [{ 'latest.endsAt': null }, { 'latest.endsAt': { $gt: new Date() } }] } },
+    { $sort: { 'latest.time': -1, _id: 1 } },
+    { $skip: offset },
+    { $limit: BANS_PAGE + 1 },
+  ]);
+  // Azure DocumentDB always sorts in memory, so only MongoDB is asked to spill big sorts to disk
+  const rows = await (usesArchive ? bans : bans.allowDiskUse(true));
+  return {
+    source: 'srx',
+    bans: await addBanNames(rows.slice(0, BANS_PAGE).map((row) => mirrorBan(row.latest))),
+    nextCursor: rows.length > BANS_PAGE ? `s:${offset + BANS_PAGE}` : null,
+  };
+}
+
+// A player's ban: from Roblox with Open Cloud, otherwise from a recent lookup by a game server or the SRX records,
+// whichever is newer
+async function banStatus(experience, userId) {
+  const apiKey = experience.openCloud?.permissions?.bans ? openCloud.openCloudKey(experience) : null;
+  if (apiKey) {
+    try {
+      const restriction = (await openCloud.getRestriction(apiKey, experience.universeId, userId))?.gameJoinRestriction;
+      return { ban: restriction?.active ? robloxBan(userId, restriction) : null, banSource: 'roblox' };
+    } catch (err) {
+      console.error(`SRX Web Panel: reading a ban in ${experience.universeId} through Open Cloud failed:`, err.message);
+    }
+  }
+  const [latest, lookup] = await Promise.all([
+    SrxInfraction.findOne({ universeId: experience.universeId, targetId: userId, type: { $in: ['Ban', 'Unban'] }, deletedAt: null })
+      .sort({ time: -1 })
+      .lean(),
+    SrxAction.findOne({ universeId: experience.universeId, targetId: userId, type: 'lookup', status: 'completed' })
+      .sort({ completedAt: -1 })
+      .lean(),
+  ]);
+  if (lookup?.result && (!latest || lookup.completedAt.getTime() / 1000 > latest.time)) {
+    const ban = lookup.result.banned && lookup.result.ban;
+    return { ban: ban ? banJson({ userId, ...ban }) : null, banSource: 'game' };
+  }
+  const active = latest?.type === 'Ban' && (!latest.endsAt || latest.endsAt > new Date());
+  return { ban: active ? mirrorBan(latest) : null, banSource: 'srx' };
+}
+
+// A player's infractions. With an Open Cloud key that can read data stores, they're read from the game's DataStore
+// first and saved with the others.
+async function infractionsFor(experience, userId) {
+  let infractionSource = 'srx';
+  let warning = null;
+  const dataStore = experience.config?.datastoreName;
+  const apiKey = experience.openCloud?.permissions?.datastores && dataStore ? openCloud.openCloudKey(experience) : null;
+  if (apiKey) {
+    try {
+      const value = await openCloud.getDataStoreEntry(apiKey, experience.universeId, dataStore, 'USERINFRACTIONS', String(userId));
+      await records.saveInfractions(experience.universeId, userId, records.parseDataStoreInfractions(value), new Date());
+      infractionSource = 'datastore';
+    } catch (err) {
+      console.error(`SRX Web Panel: reading infractions in ${experience.universeId} through Open Cloud failed:`, err.message);
+      warning = "The game's DataStore couldn't be read, so these infractions come from the SRX records.";
+    }
+  }
+  const infractions = await SrxInfraction.find({ universeId: experience.universeId, targetId: userId, deletedAt: null })
+    .sort({ time: -1 })
+    .limit(MAX_INFRACTIONS)
+    .lean();
+  const staff = await orEmpty(access.getUsers(infractions.map((item) => item.staffId).filter(Boolean)));
+  return {
+    infractions: infractions.map((item) => ({
+      id: item.infractionId,
+      type: item.type,
+      reason: item.reason ?? '',
+      duration: item.duration ?? '',
+      staffId: item.staffId ?? null,
+      staffName: staff.get(item.staffId)?.username ?? null,
+      time: item.time,
+      deletable: Boolean(item.deletable),
+      source: item.source ?? 'game',
+    })),
+    infractionSource,
+    warning,
+  };
+}
+
+// The panel background: the theme the player picked in-game, or the experience's default theme
+async function themeFor(experience, staff) {
+  let theme = null;
+  let source = 'none';
+  if (staff?.theme) {
+    theme = staff.theme;
+    source = 'player';
+  } else if (experience.config?.defaultTheme?.assetId) {
+    theme = experience.config.defaultTheme;
+    source = 'experience';
+  }
+  const imageUrl = theme?.assetId ? await access.getThemeImageUrl(theme.assetId).catch(() => null) : null;
+  return {
+    imageUrl,
+    transparency: theme ? theme.transparency : 1,
+    uiVersion: staff?.uiVersion ?? experience.config?.defaultPanelVersion ?? 'v3',
+    source,
+  };
+}
+
+// The experience's name and owner as they are on Roblox now, saved if they've changed
+async function refreshDetails(experience) {
+  const universe = await access.getUniverse(experience.universeId).catch(() => null);
+  if (!universe?.creator) return experience;
+  const changed =
+    universe.name !== experience.name ||
+    universe.creator.type !== experience.creator?.type ||
+    universe.creator.id !== experience.creator?.id ||
+    universe.creator.name !== experience.creator?.name;
+  if (!changed) return experience;
+  await SrxExperience.updateOne(
+    { _id: experience._id },
+    { $set: { name: universe.name, creator: universe.creator, rootPlaceId: universe.rootPlaceId } }
+  );
+  return { ...experience, name: universe.name, creator: universe.creator, rootPlaceId: universe.rootPlaceId };
+}
+
+function incidentJson(incident, { full = false } = {}) {
+  return {
+    id: String(incident._id),
+    source: incident.source,
+    limiter: incident.limiter ?? null,
+    route: incident.route ?? null,
+    robloxId: incident.robloxId ?? null,
+    robloxUsername: incident.robloxUsername ?? null,
+    ...(full ? { discordId: incident.discordId ?? null } : {}),
+    universeId: incident.universeId ?? null,
+    experienceName: incident.experienceName ?? null,
+    jobId: incident.jobId ?? null,
+    ...(full ? { ipHash: incident.ipHash ?? null } : {}),
+    hits: incident.hits ?? 0,
+    firstAt: iso(incident.firstAt),
+    lastAt: iso(incident.lastAt),
+    details: incident.details ?? {},
+  };
+}
+
+// ?before=<ISO date>&limit=n for the incident logs
+function incidentPage(query, filter) {
+  const limit = query.limit === undefined ? 50 : parseInteger(query.limit, 1, 100);
+  if (limit === null) throw badRequest('limit must be a whole number from 1 to 100.');
+  if (query.before !== undefined) {
+    const before = typeof query.before === 'string' && query.before.length <= 40 ? new Date(query.before) : null;
+    if (!before || Number.isNaN(before.getTime())) throw badRequest('before must be a date.');
+    filter.lastAt = { $lt: before };
+  }
+  return SrxIncident.find(filter)
+    .sort({ lastAt: -1 })
+    .limit(limit + 1)
+    .lean()
+    .then((incidents) => ({
+      incidents: incidents.slice(0, limit),
+      nextBefore: incidents.length > limit ? iso(incidents[limit - 1].lastAt) : null,
+    }));
+}
+
+// The browser API of the SRX Web Panel (section 4 of the SRX Web Panel spec), for /api/srx. `unconnected` and
+// `keyHashes` are the game API's caches of universes that aren't connected and of connection key hashes.
+function createPanelRouter(limiters, { unconnected, keyHashes } = {}) {
+  const router = express.Router();
+
+  router.use((req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    // Requests sent by other websites. Browsers don't send them the SameSite session cookie anyway.
+    if (!['GET', 'HEAD'].includes(req.method) && fromOtherSite(req)) {
+      return res.status(403).json({ error: 'forbidden', message: 'Changes can only be made on the website itself.' });
+    }
+    if (!isBrowserRateLimited(req, res, limiters)) next();
+  });
+  router.use(express.json({ limit: BODY_LIMIT }));
+
+  function requireUser(req, res, next) {
+    const session = getSrxSession(req);
+    if (!session) return res.status(401).json({ error: 'not_logged_in', message: 'Log in with Roblox to use the SRX Web Panel.' });
+    res.locals.user = { userId: Number(session.robloxId), username: session.username, displayName: session.displayName };
+    next();
+  }
+
+  // Loads the experience in the URL, for people who can use the panel for it
+  async function loadExperience(req, res, next) {
+    const universeId = parseId(req.params.universeId);
+    const experience = universeId && (await SrxExperience.findOne({ universeId }).lean());
+    if (!experience) throw notFound();
+    const { rank, staff } = await access.resolveAccess(experience, res.locals.user);
+    // The same answer as for experiences that aren't connected, so people can't tell which ones are
+    if (!rank?.canUsePanel) throw notFound();
+    Object.assign(res.locals, { experience, rank, staff, permissions: access.getPermissions(experience, rank) });
+    next();
+  }
+
+  const requirePermission = (name, message) => (req, res, next) => {
+    if (!res.locals.permissions[name]) throw new RequestError(403, 'forbidden', message);
+    next();
+  };
+  const requireOwner = requirePermission('manageConnection', 'Only the owner of the experience can do this.');
+  const experienceRoute = [requireUser, loadExperience];
+
+  // Stops the queue from growing without end while no game servers are running
+  async function checkQueue(universeId) {
+    const queued = await SrxAction.countDocuments({ universeId, status: { $in: ['pending', 'claimed'] } });
+    if (queued >= MAX_QUEUED) {
+      throw new RequestError(429, 'queue_full', 'Too many actions are waiting for a game server. Try again once some of them have run.');
+    }
+  }
+
+  // Deletes a deletable infraction from the SRX records and has a game server delete it from the DataStore. Returns the
+  // queued action.
+  async function deleteInfraction({ experience, permissions, user }, infractionId) {
+    if (!permissions.manageInfractions) throw new RequestError(403, 'forbidden', "Your rank can't delete infractions in this experience.");
+    const { universeId } = experience;
+    const infraction = isInfractionId(infractionId) ? await SrxInfraction.findOne({ universeId, infractionId, deletedAt: null }).lean() : null;
+    if (!infraction) throw new RequestError(404, 'not_found', "That infraction doesn't exist or has already been deleted.");
+    if (!infraction.deletable) throw new RequestError(409, 'not_deletable', "That infraction can't be deleted.");
+    await checkQueue(universeId);
+
+    const now = new Date();
+    const { modifiedCount } = await SrxInfraction.updateOne(
+      { _id: infraction._id, deletedAt: null },
+      { $set: { deletedAt: now, deletedBy: user.userId } }
+    );
+    if (!modifiedCount) throw new RequestError(404, 'not_found', 'That infraction has already been deleted.');
+    const names = await orEmpty(access.getUsers([infraction.targetId]));
+    const action = await SrxAction.create({
+      universeId,
+      type: 'deleteInfraction',
+      targetId: infraction.targetId,
+      targetName: names.get(infraction.targetId)?.username ?? null,
+      params: { infractionId },
+      actor: { userId: user.userId, username: user.username },
+      createdAt: now,
+    });
+    return action.toObject();
+  }
+
+  router.get('/experiences', requireUser, async (req, res) => {
+    const { user } = res.locals;
+    const { usable, partial, groupRoles, ownedGroups } = await access.findPanelExperiences(user);
+    const connectable = await access.findConnectableExperiences(user, ownedGroups, groupRoles);
+    const icons = await orEmpty(
+      access.getGameIcons([...usable.map(({ experience }) => experience.universeId), ...connectable.games.map((game) => game.universeId)])
+    );
+    const now = Date.now();
+    res.json({
+      connected: usable
+        .sort((a, b) => String(a.experience.name).localeCompare(String(b.experience.name)))
+        .map(({ experience, rank }) => ({
+          universeId: experience.universeId,
+          name: experience.name ?? '',
+          iconUrl: icons.get(experience.universeId) ?? null,
+          role: rank.owner ? 'owner' : 'staff',
+          rankId: rank.id,
+          rankName: rank.name,
+          rankColour: rank.colour ?? null,
+          online: onlineSummary(experience, now),
+          lastHeartbeatAt: iso(experience.lastHeartbeatAt),
+        })),
+      connectable: connectable.games.map((game) => ({
+        universeId: game.universeId,
+        name: game.name,
+        iconUrl: icons.get(game.universeId) ?? null,
+        creator: creatorJson(game.creator),
+      })),
+      ...(partial || connectable.partial
+        ? { warning: "Roblox couldn't be reached, so some experiences may be missing. Try again in a moment." }
+        : {}),
+    });
+  });
+
+  // Connects an experience the user owns. The connection key is only ever sent back here and when it's replaced.
+  router.post('/experiences', requireUser, async (req, res) => {
+    const { user } = res.locals;
+    const universeId = parseId(isObject(req.body) ? req.body.universeId : null);
+    if (!universeId) throw badRequest('Choose an experience to connect.');
+    const universe = await access.getUniverse(universeId);
+    if (!universe?.creator) throw new RequestError(404, 'not_found', "That experience doesn't exist.");
+    if (!(await access.isExperienceOwner({ universeId, creator: universe.creator }, user.userId))) {
+      throw new RequestError(403, 'forbidden', 'Only the owner of an experience can connect it.');
+    }
+
+    const key = generateConnectionKey(universeId);
+    const now = new Date();
+    try {
+      await SrxExperience.create({
+        universeId,
+        name: universe.name,
+        rootPlaceId: universe.rootPlaceId,
+        creator: universe.creator,
+        connectedBy: { robloxId: String(user.userId), username: user.username },
+        connectedAt: now,
+        keyHash: hashConnectionKey(key),
+        keyPrefix: connectionKeyPrefix(key),
+        keyRotatedAt: now,
+      });
+    } catch (err) {
+      if (err.code === 11000) throw new RequestError(409, 'already_connected', 'This experience is already connected.');
+      throw err;
+    }
+    // Its game servers may have been told it isn't connected a moment ago (or had a key from an earlier connection)
+    unconnected?.delete(universeId);
+    keyHashes?.delete(universeId);
+    console.log(`SRX Web Panel: ${user.username} connected experience ${universeId}`);
+    const icons = await orEmpty(access.getGameIcons([universeId]));
+    res.status(201).json({
+      key,
+      experience: {
+        universeId,
+        name: universe.name,
+        iconUrl: icons.get(universeId) ?? null,
+        role: 'owner',
+        creator: creatorJson(universe.creator),
+        keyPrefix: connectionKeyPrefix(key),
+        online: { servers: 0, players: 0 },
+        lastHeartbeatAt: null,
+      },
+    });
+  });
+
+  router.get('/experiences/:universeId', experienceRoute, async (req, res) => {
+    const { rank, staff, permissions } = res.locals;
+    const experience = await refreshDetails(res.locals.experience);
+    const { universeId } = experience;
+    const servers = records.freshServers(experience);
+    const playerIds = [...new Set(servers.flatMap((server) => server.players ?? []))];
+    const staffOnline = playerIds.length
+      ? await SrxStaff.find({ universeId, userId: { $in: playerIds } }).sort({ rankId: -1 }).limit(100).lean()
+      : [];
+    const [icons, avatars, theme] = await Promise.all([
+      orEmpty(access.getGameIcons([universeId])),
+      orEmpty(access.getAvatars(staffOnline.map((member) => member.userId))),
+      themeFor(experience, staff),
+    ]);
+
+    res.json({
+      experience: {
+        universeId,
+        name: experience.name ?? '',
+        iconUrl: icons.get(universeId) ?? null,
+        creator: creatorJson(experience.creator),
+        version: experience.version ?? null,
+        servers: servers.map((server) => ({
+          jobId: server.jobId,
+          placeId: server.placeId ?? null,
+          playerCount: server.playerCount ?? 0,
+          maxPlayers: server.maxPlayers ?? 0,
+          privateServer: Boolean(server.privateServer),
+          version: server.version ?? null,
+          panelVersion: server.panelVersion ?? null,
+          uptime: server.uptime ?? 0,
+          lastSeen: iso(server.lastSeen),
+        })),
+        playerCount: servers.reduce((total, server) => total + (server.playerCount || 0), 0),
+        staffOnline: staffOnline.map((member) => ({
+          userId: member.userId,
+          username: member.username,
+          displayName: member.displayName,
+          rankName: member.rankName,
+          rankColour: member.rankColour ?? null,
+          avatarUrl: avatars.get(member.userId) ?? null,
+        })),
+        lastHeartbeatAt: iso(experience.lastHeartbeatAt),
+        connectedAt: iso(experience.connectedAt),
+        // Only the owner can replace the key, so only they need to see which one is in use
+        keyPrefix: permissions.manageConnection ? experience.keyPrefix ?? null : null,
+        openCloud: openCloudSummary(experience),
+        configured: Boolean(experience.config),
+        excludeAltsInBans: Boolean(experience.config?.excludeAltsInBans),
+      },
+      me: {
+        role: rank.owner ? 'owner' : 'staff',
+        rankId: rank.id,
+        rankName: rank.name,
+        rankColour: rank.colour ?? null,
+        permissions,
+      },
+      theme,
+    });
+  });
+
+  router.get('/experiences/:universeId/bans', experienceRoute, async (req, res) => {
+    const { experience } = res.locals;
+    const cursor = typeof req.query.cursor === 'string' ? req.query.cursor : '';
+    if (cursor.length > 1000) throw badRequest('Invalid cursor.');
+    let result = null;
+    let warning = null;
+    const apiKey = experience.openCloud?.permissions?.bans ? openCloud.openCloudKey(experience) : null;
+    if (apiKey && !cursor.startsWith('s:')) {
+      try {
+        result = await robloxBans(experience, apiKey, cursor);
+      } catch (err) {
+        console.error(`SRX Web Panel: listing bans in ${experience.universeId} through Open Cloud failed:`, err.message);
+        warning = "Roblox Open Cloud couldn't be reached, so these bans come from the SRX records.";
+      }
+    }
+    result ??= await srxBans(experience, cursor);
+    const pending = await SrxAction.find({
+      universeId: experience.universeId,
+      type: { $in: ['ban', 'unban'] },
+      status: { $in: ['pending', 'claimed'] },
+    })
+      .sort({ createdAt: -1 })
+      .limit(50)
+      .lean();
+    res.json({ ...result, pending: pending.map(records.webAction), ...(warning ? { warning } : {}) });
+  });
+
+  router.get('/experiences/:universeId/users/:query', experienceRoute, async (req, res) => {
+    const { experience } = res.locals;
+    const user = await findUser(req.params.query);
+    const [target, avatars, ban, infractions] = await Promise.all([
+      access.resolveAccess(experience, user).catch(() => ({ rank: null })),
+      orEmpty(access.getAvatars([user.userId])),
+      banStatus(experience, user.userId),
+      infractionsFor(experience, user.userId),
+    ]);
+    const server = records.freshServers(experience).find((item) => item.players?.includes(user.userId));
+    res.json({
+      user: { ...user, avatarUrl: avatars.get(user.userId) ?? null },
+      ...ban,
+      rank: target.rank ? { id: target.rank.id, name: target.rank.name, colour: target.rank.colour ?? null } : null,
+      owner: Boolean(target.rank?.owner),
+      online: server ? { jobId: server.jobId } : null,
+      infractions: infractions.infractions,
+      infractionSource: infractions.infractionSource,
+      ...(infractions.warning ? { warning: infractions.warning } : {}),
+    });
+  });
+
+  router.post('/experiences/:universeId/actions', experienceRoute, async (req, res) => {
+    const { experience, rank, permissions, user } = res.locals;
+    const { universeId } = experience;
+    const body = isObject(req.body) ? req.body : {};
+    const { type } = body;
+    if (!ACTION_TYPES.includes(type)) throw badRequest('Unknown action.');
+    if (type === 'deleteInfraction') {
+      return res.status(201).json({ action: records.webAction(await deleteInfraction(res.locals, body.infractionId)) });
+    }
+    if (type !== 'lookup' && !permissions[type]) {
+      throw new RequestError(403, 'forbidden', `Your rank can't ${VERBS[type]} in this experience.`);
+    }
+    await checkQueue(universeId);
+
+    const now = new Date();
+    const servers = records.freshServers(experience);
+    let target = null;
+    let params = {};
+    let warning = null;
+
+    if (type === 'announce') {
+      params = { message: cleanText(body.message, 200, 'The announcement', { required: true }) };
+    } else {
+      target = await findUser(typeof body.target === 'number' ? String(body.target) : body.target);
+      if (type !== 'lookup') {
+        const problem = access.targetProblem(type, rank, (await access.resolveAccess(experience, target)).rank);
+        if (problem) throw new RequestError(403, 'forbidden', problem);
+      }
+    }
+
+    if (records.INFRACTION_TYPES[type]) {
+      const infractionId = body.infractionId == null || body.infractionId === '' ? crypto.randomUUID().toUpperCase() : body.infractionId;
+      if (typeof infractionId !== 'string' || !GUID.test(infractionId)) throw badRequest('infractionId must be a GUID.');
+      const reason = cleanText(body.reason, 400, 'The reason', { multiline: true }) || (type === 'ban' ? 'No Reason' : 'N/A');
+      if (type === 'ban') {
+        const durationDays = body.durationDays == null || body.durationDays === '' ? null : parseInteger(body.durationDays, 1, 36500);
+        if (durationDays === null && body.durationDays != null && body.durationDays !== '') {
+          throw badRequest('The duration must be a whole number of days from 1 to 36500, or empty for a permanent ban.');
+        }
+        params = {
+          reason,
+          privateReason: cleanText(body.privateReason, 1000, 'The private notes', { multiline: true }),
+          durationDays,
+          excludeAlts: typeof body.excludeAlts === 'boolean' ? body.excludeAlts : Boolean(experience.config?.excludeAltsInBans),
+          infractionId,
+          appliedViaCloud: false,
+        };
+      } else {
+        params = type === 'unban' ? { reason, infractionId, appliedViaCloud: false } : { reason, infractionId };
+      }
+
+      // Bans and unbans happen straight away with an Open Cloud key that can manage them
+      const apiKey = (type === 'ban' || type === 'unban') && experience.openCloud?.permissions?.bans ? openCloud.openCloudKey(experience) : null;
+      if (apiKey) {
+        try {
+          await openCloud.setGameJoinRestriction(
+            apiKey,
+            universeId,
+            target.userId,
+            type === 'ban'
+              ? {
+                  active: true,
+                  durationSeconds: params.durationDays ? params.durationDays * 86400 : null,
+                  displayReason: params.reason,
+                  privateReason: params.privateReason,
+                  excludeAltAccounts: params.excludeAlts,
+                }
+              : { active: false }
+          );
+          params.appliedViaCloud = true;
+        } catch (err) {
+          console.error(`SRX Web Panel: ${type} in ${universeId} through Open Cloud failed:`, err.message);
+          warning = `Roblox Open Cloud couldn't ${type} them straight away, so it's waiting for a game server instead.`;
+        }
+      }
+
+      const durationSeconds = type === 'ban' && params.durationDays ? params.durationDays * 86400 : null;
+      try {
+        await SrxInfraction.create({
+          universeId,
+          infractionId,
+          targetId: target.userId,
+          type: records.INFRACTION_TYPES[type],
+          reason,
+          privateReason: type === 'ban' ? params.privateReason : undefined,
+          excludeAltAccounts: type === 'ban' ? params.excludeAlts : undefined,
+          duration: type === 'ban' ? records.banDuration(params.durationDays) : 'Not Applicable',
+          durationSeconds,
+          endsAt: durationSeconds ? new Date(now.getTime() + durationSeconds * 1000) : null,
+          staffId: user.userId,
+          time: Math.floor(now.getTime() / 1000),
+          deletable: type === 'warn',
+          source: 'web',
+          updatedAt: now,
+        });
+      } catch (err) {
+        if (err.code === 11000) throw new RequestError(409, 'duplicate', 'This has already been sent.');
+        throw err;
+      }
+    }
+
+    const action = await SrxAction.create({
+      universeId,
+      type,
+      targetId: target?.userId ?? null,
+      targetName: target?.username ?? null,
+      params,
+      actor: { userId: user.userId, username: user.username },
+      createdAt: now,
+    });
+    console.log(`SRX Web Panel: ${user.username} sent ${type}${target ? ` for ${target.username}` : ''} to experience ${universeId}`);
+
+    if (!servers.length && !params.appliedViaCloud) {
+      warning ??= 'No game servers are running right now, so this will happen when one starts.';
+    } else if ((type === 'kick' || type === 'warn') && !servers.some((server) => server.players?.includes(target.userId))) {
+      warning ??= `${target.username} isn't in a server right now, so the ${type} will only be recorded.`;
+    }
+    res.status(201).json({ action: records.webAction(action.toObject()), ...(warning ? { warning } : {}) });
+  });
+
+  router.get('/experiences/:universeId/actions', experienceRoute, async (req, res) => {
+    const { universeId } = res.locals.experience;
+    const limit = req.query.limit === undefined ? 50 : parseInteger(req.query.limit, 1, 100);
+    if (limit === null) throw badRequest('limit must be a whole number from 1 to 100.');
+    await records.failExpiredLeases(universeId, new Date());
+    const actions = await SrxAction.find({ universeId }).sort({ createdAt: -1 }).limit(limit).lean();
+    res.json({ actions: actions.map(records.webAction) });
+  });
+
+  router.delete('/experiences/:universeId/infractions/:infractionId', experienceRoute, async (req, res) => {
+    res.json({ ok: true, action: records.webAction(await deleteInfraction(res.locals, req.params.infractionId)) });
+  });
+
+  // Replaces the connection key. Game servers using the old one can't connect any more.
+  router.post('/experiences/:universeId/key', experienceRoute, requireOwner, async (req, res) => {
+    const { experience, user } = res.locals;
+    const key = generateConnectionKey(experience.universeId);
+    await SrxExperience.updateOne(
+      { _id: experience._id },
+      { $set: { keyHash: hashConnectionKey(key), keyPrefix: connectionKeyPrefix(key), keyRotatedAt: new Date() } }
+    );
+    keyHashes?.delete(experience.universeId);
+    console.log(`SRX Web Panel: ${user.username} replaced the connection key of experience ${experience.universeId}`);
+    res.json({ key, keyPrefix: connectionKeyPrefix(key) });
+  });
+
+  // Disconnects the experience: its connection, staff list and actions that haven't run yet are deleted
+  router.delete('/experiences/:universeId', experienceRoute, requireOwner, async (req, res) => {
+    const { experience, user } = res.locals;
+    const { universeId } = experience;
+    await SrxExperience.deleteOne({ _id: experience._id });
+    keyHashes?.delete(universeId);
+    await Promise.all([
+      SrxStaff.deleteMany({ universeId }),
+      SrxAction.deleteMany({ universeId, status: { $in: ['pending', 'claimed'] } }),
+    ]);
+    console.log(`SRX Web Panel: ${user.username} disconnected experience ${universeId}`);
+    res.json({ ok: true });
+  });
+
+  router.put('/experiences/:universeId/opencloud', experienceRoute, requireOwner, async (req, res) => {
+    const { experience } = res.locals;
+    if (!isEncryptionConfigured()) {
+      throw new RequestError(
+        503,
+        'opencloud_unavailable',
+        "Open Cloud keys can't be saved on this website yet, because it has no encryption key (srxencryptionkey) set up."
+      );
+    }
+    const apiKey = isObject(req.body) && typeof req.body.apiKey === 'string' ? req.body.apiKey.trim() : '';
+    if (!OPEN_CLOUD_KEY.test(apiKey)) throw badRequest('Paste a Roblox Open Cloud API key.');
+    const permissions = await openCloud.probePermissions(apiKey, experience.universeId);
+    if (!permissions.bans && !permissions.datastores) {
+      throw new RequestError(
+        400,
+        'opencloud_rejected',
+        "This key can't read this experience's bans or data stores. Check that it has the user-restrictions or DataStore permissions for this experience and that its IP restrictions allow any address."
+      );
+    }
+    const last4 = apiKey.slice(-4);
+    await SrxExperience.updateOne(
+      { _id: experience._id },
+      { $set: { openCloud: { encryptedKey: encryptSecret(apiKey), last4, permissions, updatedAt: new Date() } } }
+    );
+    res.json({ configured: true, available: true, last4, permissions });
+  });
+
+  router.delete('/experiences/:universeId/opencloud', experienceRoute, requireOwner, async (req, res) => {
+    await SrxExperience.updateOne({ _id: res.locals.experience._id }, { $unset: { openCloud: 1 } });
+    res.json({ configured: false, available: isEncryptionConfigured(), last4: null, permissions: { ...NO_OPEN_CLOUD } });
+  });
+
+  // Players caught spamming the experience's remotes. Discord IDs and IP hashes are left out.
+  router.get('/experiences/:universeId/incidents', experienceRoute, requireOwner, async (req, res) => {
+    const page = await incidentPage(req.query, { universeId: res.locals.experience.universeId, source: 'game-remote' });
+    res.json({ incidents: page.incidents.map((incident) => incidentJson(incident)), nextBefore: page.nextBefore });
+  });
+
+  // Every incident, for the website owner
+  router.get('/admin/incidents', async (req, res) => {
+    if (!(await isSiteOwner(req))) throw new RequestError(403, 'forbidden', 'Only the owner of this website can see the incident log.');
+    const { source } = req.query;
+    if (source !== undefined && source !== '' && !INCIDENT_SOURCES.includes(source)) throw badRequest('Unknown source.');
+    const page = await incidentPage(req.query, source ? { source } : {});
+    res.json({ incidents: page.incidents.map((incident) => incidentJson(incident, { full: true })), nextBefore: page.nextBefore });
+  });
+
+  router.use((req, res) => res.status(404).json({ error: 'not_found', message: 'There is no such endpoint.' }));
+
+  router.use((err, req, res, next) => {
+    if (err instanceof RequestError) return res.status(err.status).json({ error: err.code, message: err.message });
+    if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'bad_request', message: "The request couldn't be read." });
+    if (err.type === 'entity.too.large') return res.status(413).json({ error: 'too_large', message: 'The request is too big.' });
+    if (err instanceof access.RobloxApiError) {
+      console.error('SRX Web Panel: Roblox API error:', err.message);
+      return res.status(503).json({ error: 'roblox_unavailable', message: "Roblox couldn't be reached. Please try again in a moment." });
+    }
+    if (err.status && err.status < 500) return res.status(err.status).json({ error: 'bad_request', message: "The request couldn't be read." });
+    console.error('SRX Web Panel error:', err);
+    res.status(500).json({ error: 'server_error', message: 'Something went wrong. Please try again.' });
+  });
+
+  return router;
+}
+
+module.exports = createPanelRouter;

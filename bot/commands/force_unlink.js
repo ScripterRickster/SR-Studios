@@ -2,6 +2,7 @@ const { SlashCommandBuilder, MessageFlags, PermissionFlagsBits, escapeMarkdown }
 const RobloxLink = require('../models/RobloxLink');
 const { checkHierarchy } = require('../utils/permissions');
 const { unverifyInAllGuilds, logUnlink } = require('../utils/verification');
+const { markLinksChanged } = require('../web/auth');
 
 module.exports = {
   data: new SlashCommandBuilder()
@@ -22,6 +23,8 @@ module.exports = {
 
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const link = await RobloxLink.findOneAndDelete({ discordId: user.id }).lean();
+    // Log-ins on the website with either account stop using the link
+    if (link) markLinksChanged({ discordIds: [user.id], robloxIds: [link.robloxId] });
     const details = { moderator: interaction.user, reason };
     const changes = await unverifyInAllGuilds(interaction.client, user.id, link, details);
     const here = changes.get(interaction.guild.id);

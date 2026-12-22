@@ -271,14 +271,60 @@ code {
 
 .account-menu .account-login {
   justify-content: center;
-  background: #5865f2;
-  color: #fff;
   font-weight: 600;
 }
 
-.account-menu .account-login:hover {
+.account-menu .account-login + .account-login {
+  margin-top: 0.35rem;
+}
+
+.account-menu .account-login-discord {
+  background: #5865f2;
+  color: #fff;
+}
+
+.account-menu .account-login-discord:hover {
   background: #4752c4;
   color: #fff;
+}
+
+.account-menu .account-login-roblox {
+  background: #eef1f8;
+  color: #10131c;
+}
+
+.account-menu .account-login-roblox:hover {
+  background: #fff;
+  color: #10131c;
+}
+
+.account-user .account-provider {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.8rem;
+}
+
+.account-user .account-provider svg {
+  width: 0.85rem;
+  height: 0.85rem;
+  border-radius: 0;
+}
+
+/* The account linked to the one logged in with, under it */
+.account-user:has(+ .account-linked) {
+  margin-bottom: 0;
+  padding-bottom: 0.45rem;
+  border-bottom: 0;
+}
+
+.account-linked {
+  margin: 0 0 0.3rem;
+  padding: 0 0.75rem 0.55rem;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
 }
 
 .account-note {
@@ -814,6 +860,217 @@ button.button {
   margin: 0 0 1.25rem;
 }
 
+/* ---------- linked accounts page (/account) ---------- */
+
+.linked {
+  width: 100%;
+  max-width: 820px;
+  margin: 0 auto;
+  padding: 3rem 1.5rem 4rem;
+}
+
+.linked h1 {
+  margin: 0 0 0.5rem;
+  font-size: clamp(2rem, 5vw, 2.75rem);
+}
+
+.linked-intro {
+  margin: 0 0 1.5rem;
+  color: var(--muted);
+}
+
+.linked-status {
+  margin: 0 0 1.5rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid;
+  border-radius: 12px;
+}
+
+.linked-status-success {
+  border-color: rgba(47, 191, 113, 0.45);
+  background: rgba(47, 191, 113, 0.1);
+  color: #9be8bf;
+}
+
+.linked-status-error {
+  border-color: rgba(229, 72, 77, 0.5);
+  background: rgba(229, 72, 77, 0.1);
+  color: #ffb3b5;
+}
+
+.linked-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+  gap: 1rem;
+}
+
+.linked-card,
+.linked-login,
+.linked-confirm {
+  display: grid;
+  align-content: start;
+  gap: 1rem;
+}
+
+.linked-card:hover,
+.linked-login:hover,
+.linked-confirm:hover {
+  transform: none;
+}
+
+.linked-card-head {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.card .linked-card-head h2 {
+  margin: 0;
+  font-size: 1.25rem;
+}
+
+.linked-card-head .badge {
+  margin-left: auto;
+}
+
+.linked-identity {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  min-width: 0;
+}
+
+.linked-avatar {
+  flex-shrink: 0;
+  width: 3rem;
+  height: 3rem;
+  border-radius: 50%;
+  background: var(--surface-hover);
+  object-fit: cover;
+}
+
+.linked-avatar-empty {
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  font-weight: 700;
+}
+
+.linked-identity div {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.35;
+}
+
+.linked-identity strong,
+.linked-identity span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.linked-identity strong a {
+  color: var(--text);
+  text-decoration: none;
+}
+
+.linked-identity strong a:hover {
+  text-decoration: underline;
+}
+
+.linked-identity span {
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.card .linked-note {
+  font-size: 0.92rem;
+}
+
+.linked-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.linked-fine {
+  margin: 1.5rem 0 0;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.linked-logout {
+  margin-top: 1.25rem;
+}
+
+.linked-login {
+  max-width: 420px;
+  padding: 2rem;
+}
+
+.linked-confirm {
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 2rem;
+}
+
+.linked-confirm h1 {
+  margin: 0;
+  font-size: clamp(1.6rem, 4vw, 2.1rem);
+}
+
+.linked-changes {
+  display: grid;
+  gap: 0.6rem;
+  margin: 0;
+  padding-left: 1.25rem;
+  color: #c9cfdc;
+}
+
+.linked-confirm .linked-fine {
+  margin: 0;
+}
+
+.brand-icon {
+  flex-shrink: 0;
+}
+
+.button-discord,
+.button-roblox {
+  gap: 0.6rem;
+}
+
+.button-discord {
+  background: #5865f2;
+  box-shadow: 0 8px 24px rgba(88, 101, 242, 0.3);
+}
+
+.button-discord:hover {
+  box-shadow: 0 12px 28px rgba(88, 101, 242, 0.42);
+}
+
+.button-roblox {
+  background: #eef1f8;
+  box-shadow: none;
+  color: #10131c;
+}
+
+.button-roblox:hover {
+  box-shadow: 0 12px 28px rgba(255, 255, 255, 0.12);
+  color: #10131c;
+}
+
+.button-danger {
+  background: var(--error);
+  box-shadow: 0 8px 24px rgba(229, 72, 77, 0.3);
+}
+
+.button-danger:hover {
+  box-shadow: 0 12px 28px rgba(229, 72, 77, 0.42);
+}
+
 /* ---------- verification result pages ---------- */
 
 .result {
@@ -851,6 +1108,10 @@ button.button {
 
 .result-icon.error {
   background: var(--error);
+}
+
+.result-icon.info {
+  background: var(--blue);
 }
 
 .result-card h1 {

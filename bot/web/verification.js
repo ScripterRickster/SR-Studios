@@ -2,6 +2,7 @@ const crypto = require('node:crypto');
 const express = require('express');
 const RobloxLink = require('../models/RobloxLink');
 const { getBaseUrl, verifyInAllGuilds } = require('../utils/verification');
+const { markLinksChanged } = require('./auth');
 const {
   randomToken,
   readCookie,
@@ -146,6 +147,8 @@ module.exports = function createVerificationRouter(client) {
         },
         { new: true, upsert: true }
       ).lean();
+      // Log-ins on the website with either account pick up the new link
+      markLinksChanged({ discordIds: [link.discordId], robloxIds: [link.robloxId, previous?.robloxId] });
 
       await verifyInAllGuilds(client, link, previous);
       sendPage(
