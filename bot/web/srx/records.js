@@ -14,6 +14,12 @@ const ACTION_RETENTION = 30 * 24 * 60 * MINUTE;
 const RANK_LIMIT = 1_000_000;
 // Infraction types that come from an action, with the name SRX gives them
 const INFRACTION_TYPES = { ban: 'Ban', unban: 'Unban', kick: 'Kick', warn: 'Warn' };
+// The web action types game servers can run. Games say which ones they run in their config; SRX 3.0 and 3.1 don't, and
+// run the legacy ones.
+const LEGACY_ACTIONS = ['ban', 'unban', 'kick', 'warn', 'announce', 'lookup', 'deleteInfraction'];
+const WEB_ACTIONS = [...LEGACY_ACTIONS, 'setRank', 'command'];
+// Parameters a cross-server command can have
+const MAX_PARAMS = 12;
 const USER_BIND = /^[A-Za-z0-9_]{1,20}$/;
 // Config hashes remembered for each experience (see configWanted)
 const MAX_CONFIG_HASHES = 5;
@@ -83,24 +89,63 @@ function cleanGroupBind(bind) {
   return minGroupRank === null ? null : { groupId, rank, minGroupRank };
 }
 
+// A parameter of a cross-server command, which the web panel fills in. Ones without a name, or with a name that can't be
+// a key of the arguments sent to games (with dots or a leading $, which the database takes for paths and operators, or
+// __proto__), are left out.
+function cleanParam(param) {
+  const name = clip(param?.name, 32);
+  if (!isObject(param) || !name || name.includes('.') || name.startsWith('$') || name === '__proto__') return null;
+  const user = bool(param.user);
+  return {
+    name,
+    description: clip(param.description, 200),
+    required: bool(param.required),
+    user,
+    ...(user ? { requireLower: bool(param.requireLower), anyRank: bool(param.anyRank) } : {}),
+  };
+}
+
+// A command's parameters, in the order players fill them in, each name once
+function cleanParams(value) {
+  const params = new Map();
+  for (const param of list(value, MAX_PARAMS).map(cleanParam)) if (param && !params.has(param.name)) params.set(param.name, param);
+  return [...params.values()];
+}
+
+// Cross-server commands also have their description and parameters, so the web panel can run them
 function cleanCommand(command) {
   const name = clip(command?.name, 50);
   const level = rankId(command?.level);
   if (!name || level === null) return null;
-  return { name, level, lockToRank: bool(command.lockToRank), crossServer: bool(command.crossServer) };
+  const cleaned = { name, level, lockToRank: bool(command.lockToRank), crossServer: bool(command.crossServer) };
+  if (!cleaned.crossServer) return cleaned;
+  return { ...cleaned, description: clip(command.description, 200), params: cleanParams(command.params) };
 }
+
+// The web action types the game can run: the known ones it lists, or the legacy ones when it doesn't list them
+function cleanActions(value) {
+  if (!Array.isArray(value)) return [...LEGACY_ACTIONS];
+  const listed = list(value, 50);
+  return WEB_ACTIONS.filter((type) => listed.includes(type));
+}
+
+// The web action types an experience's game can run. Configs stored before games listed them are from SRX 3.0 or 3.1.
+const gameActions = (experience) => (Array.isArray(experience.config?.actions) ? experience.config.actions : LEGACY_ACTIONS);
 
 const cleanTheme = (theme) => (isObject(theme) ? { assetId: assetId(theme.assetId), transparency: fraction(theme.transparency) } : null);
 
 function cleanConfig(config) {
   const binds = isObject(config.rankBinds) ? config.rankBinds : {};
   return {
+    actions: cleanActions(config.actions),
     ranks: list(config.ranks, 100).map(cleanRank).filter(Boolean),
     rankBinds: {
       users: list(binds.users, 1000).map(cleanUserBind).filter(Boolean),
       groups: list(binds.groups, 500).map(cleanGroupBind).filter(Boolean),
       defaultRank: rankId(binds.defaultRank) ?? 0,
     },
+    // SaveRanks in SRXAdminSettings: whether rank changes are kept after the player leaves
+    saveRanks: bool(config.saveRanks),
     commands: list(config.commands, 1000).map(cleanCommand).filter(Boolean),
     manageInfractionRank: rankId(config.manageInfractionRank),
     themes: list(config.themes, 100)
@@ -296,11 +341,26 @@ const saveInfractions = (universeId, targetId, items, now) =>
 
 // ---------- actions ----------
 
-// Actions a game server can claim: waiting, or claimed by a server that didn't finish them in time
-const claimableFilter = (universeId, now) => ({
+// The action types added in SRX 3.2: game servers on older versions can't run them
+const CROSS_SERVER_ACTIONS = ['setRank', 'command'];
+
+// Whether a game server's SRX version (like "3.2.0", from X-SRX-Version) runs CROSS_SERVER_ACTIONS. One it can't read
+// counts as older.
+function runsCrossServerActions(version) {
+  const match = /^v?(\d+)\.(\d+)/.exec(typeof version === 'string' ? version.trim() : '');
+  if (!match) return false;
+  const [major, minor] = [Number(match[1]), Number(match[2])];
+  return major > 3 || (major === 3 && minor >= 2);
+}
+
+// Actions a game server can claim: waiting, or claimed by a server that didn't finish them in time. While an
+// experience's servers run different SRX versions, the ones older than 3.2 (`version`) leave the actions only 3.2 and
+// later can run to the others.
+const claimableFilter = (universeId, now, version) => ({
   universeId,
   attempts: { $lt: MAX_ATTEMPTS },
   $or: [{ status: 'pending' }, { status: 'claimed', leaseUntil: { $lt: now } }],
+  ...(runsCrossServerActions(version) ? {} : { type: { $nin: CROSS_SERVER_ACTIONS } }),
 });
 
 // Marks the action matching `filter` as completed or failed, in its log entry too. A failed action's infraction didn't
@@ -345,13 +405,14 @@ async function failExpiredLeases(universeId, now) {
   }
 }
 
-// Claims up to `limit` actions for a game server, oldest first. Each one is claimed atomically, so no two servers get it.
-async function claimActions(universeId, jobId, limit, now) {
+// Claims up to `limit` actions for a game server (on SRX `version`), oldest first. Each one is claimed atomically, so no
+// two servers get it.
+async function claimActions(universeId, jobId, limit, now, version) {
   await failExpiredLeases(universeId, now);
   const claimed = [];
   while (claimed.length < limit) {
     const action = await SrxAction.findOneAndUpdate(
-      claimableFilter(universeId, now),
+      claimableFilter(universeId, now, version),
       { $set: { status: 'claimed', claimedBy: jobId, leaseUntil: new Date(now.getTime() + LEASE) }, $inc: { attempts: 1 } },
       { sort: { createdAt: 1 }, new: true, lean: true }
     );
@@ -361,13 +422,14 @@ async function claimActions(universeId, jobId, limit, now) {
   return claimed;
 }
 
-// An action as game servers get it
+// An action as game servers get it. A command always has its arguments, even when there are none (the database leaves
+// empty objects out).
 const gameAction = (action) => ({
   id: String(action._id),
   type: action.type,
   targetId: action.targetId ?? null,
   targetName: action.targetName ?? null,
-  params: action.params ?? {},
+  params: action.type === 'command' ? { ...action.params, args: action.params?.args ?? {} } : action.params ?? {},
   actor: { userId: action.actor?.userId ?? null, username: action.actor?.username ?? null },
   createdAt: new Date(action.createdAt).toISOString(),
 });
@@ -392,7 +454,9 @@ module.exports = {
   MAX_ATTEMPTS,
   MAX_STORED,
   INFRACTION_TYPES,
+  WEB_ACTIONS,
   cleanConfig,
+  gameActions,
   configIndex,
   configWanted,
   rememberConfigHash,

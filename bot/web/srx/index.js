@@ -31,8 +31,9 @@ const PAGE_HEADERS = {
 // The SRX Web Panel: its pages (/srx and /srx/admin), /srx/login and /srx/logout, the browser API (/api/srx) and the game
 // server API (/api/srx/v1/game). People log in with the website's log-in (auth.js), so the website's auth router has to
 // be mounted too, with `loginLimited(req, res)` (the panel's log-in rate limit). None of it needs the Discord client, so
-// it works before the bot is ready. `hostedNotice` shows the notice that the panel on the SR Studios website is moving
-// to a paid service, which copies hosted by others (standalone.js) don't show.
+// it works before the bot is ready. `hostedNotice` shows the notice that the panel on the SR Studios website runs on free
+// hosting and may be removed from it once the free usage limits run out, which copies hosted by others (standalone.js)
+// don't show.
 function createSrxRouter(client, { hostedNotice = false } = {}) {
   const router = express.Router();
   const limiters = createLimiters();

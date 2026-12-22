@@ -11,7 +11,7 @@
   const ID = /^\d{1,20}$/;
   const LOOKUP = /^(?:[A-Za-z0-9_]{3,20}|\d{1,20})$/;
   const SVG = 'http://www.w3.org/2000/svg';
-  const LIMITS = { reason: 400, privateReason: 1000, message: 200 };
+  const LIMITS = { reason: 400, privateReason: 1000, message: 200, arg: 400 };
   const INCIDENT_SOURCES = ['web', 'web-login', 'game-api', 'game-auth', 'game-remote'];
   const LIMITER_NAMES = [
     'srx-login',
@@ -33,7 +33,7 @@
   ];
   const DISCORD_LOGO =
     'M20.317 4.37a19.791 19.791 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028 14.09 14.09 0 0 0 1.226-1.994.076.076 0 0 0-.041-.106 13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.03ZM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418Zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418Z';
-  // The notice that the panel on the SR Studios website is moving to a paid service comes back this long after it's dismissed
+  // The notice about the free hosting limits of the panel on the SR Studios website comes back this long after it's dismissed
   const HOSTED_NOTICE_KEY = 'srx-hosted-notice-dismissed-at';
   const HOSTED_NOTICE_FOR = 30 * 24 * 60 * 60 * 1000;
   const SELF_HOSTING_GUIDE = 'https://github.com/ScripterRickster/SR-Studios/blob/main/SRX-SELF-HOSTING.md';
@@ -991,6 +991,7 @@
     { id: 'overview', label: 'Overview', icon: 'home', render: renderOverview },
     { id: 'bans', label: 'Bans', icon: 'ban', render: renderBans },
     { id: 'users', label: 'User lookup', icon: 'search', render: renderLookup },
+    { id: 'commands', label: 'Commands', icon: 'server', render: renderCommands },
     { id: 'actions', label: 'Actions', icon: 'list', render: renderActions },
     { id: 'logs', label: 'Logs', icon: 'logs', render: renderLogs },
     { id: 'settings', label: 'Settings', icon: 'settings', ownerOnly: true, render: renderSettings },
@@ -1271,6 +1272,7 @@
     kick: 'Kick sent.',
     warn: 'Warning sent.',
     announce: 'Announcement sent.',
+    setRank: 'Rank change sent.',
     lookup: 'Asked a game server for their latest records. Check back in a moment.',
   };
 
@@ -1338,8 +1340,19 @@
   }
 
   const STATUS = { pending: ['Waiting', 'muted'], claimed: ['Running', 'accent'], completed: ['Done', 'success'], failed: ['Failed', 'danger'] };
-  const ACTION_NAMES = { ban: 'Ban', unban: 'Unban', kick: 'Kick', warn: 'Warn', announce: 'Announcement', lookup: 'Lookup', deleteInfraction: 'Delete infraction' };
-  const TYPE_KINDS = { Ban: 'danger', Unban: 'success', Kick: 'warning', Warn: 'caution', Announcement: 'accent', Lookup: 'muted' };
+  const ACTION_NAMES = {
+    ban: 'Ban',
+    unban: 'Unban',
+    kick: 'Kick',
+    warn: 'Warn',
+    announce: 'Announcement',
+    lookup: 'Lookup',
+    deleteInfraction: 'Delete infraction',
+    setRank: 'Change rank',
+  };
+  const TYPE_KINDS = { Ban: 'danger', Unban: 'success', Kick: 'warning', Warn: 'caution', Announcement: 'accent', Lookup: 'muted', 'Change rank': 'accent' };
+  // Where a game put a rank change
+  const RANK_PLACES = { server: 'Applied in a server', saved: 'Saved for their next visit' };
 
   function userLink(panel, userId, username) {
     return appLink(experienceUrl(panel.universeId, 'users', { user: String(userId) }), {
@@ -1348,28 +1361,60 @@
     });
   }
 
+  // "TARGET" as "Target" and "EXTRA NOTES" as "Extra notes": the names of SRX's command parameters, in sentence case
+  function paramLabel(name) {
+    const words = String(name).replace(/_+/g, ' ').trim();
+    return words === words.toUpperCase() ? `${words.charAt(0)}${words.slice(1).toLowerCase()}` : words;
+  }
+
+  // The rank a rank change gives, in its colour
+  function givenRank(panel, action) {
+    const { rankId } = action.params ?? {};
+    const rank = panel.data.experience.ranks.find((item) => item.id === rankId);
+    return rankChip(rank?.name ?? action.result?.rankName ?? `Rank ${rankId}`, rank?.colour);
+  }
+
+  // What a command was run with, apart from the player it was run on: "Reason: Spamming"
+  function commandDetails(panel, action) {
+    const { command, args } = action.params ?? {};
+    const params = panel.data.experience.crossServerCommands.find((item) => item.name === command)?.params ?? [];
+    const isUser = (key) => params.some((param) => param.name === key && param.user);
+    return Object.entries(args && typeof args === 'object' ? args : {})
+      .filter(([key, value]) => !(String(value) === String(action.targetId) && (isUser(key) || !params.length)))
+      .map(([key, value]) => `${paramLabel(key)}: ${isUser(key) ? `#${value}` : value}`);
+  }
+
   function actionItem(panel, action) {
     const [label, kind] = STATUS[action.status] ?? [action.status, 'muted'];
-    const name = ACTION_NAMES[action.type] ?? action.type;
+    const command = action.type === 'command';
     const params = action.params ?? {};
+    const name = command ? params.command || 'Command' : ACTION_NAMES[action.type] ?? action.type;
+    const completed = action.status === 'completed';
     const details = [
       params.message ? `“${params.message}”` : null,
       params.reason || null,
       action.type === 'ban' ? (params.durationDays ? plural(params.durationDays, 'day') : 'Permanent') : null,
       params.appliedViaCloud ? 'Applied through Open Cloud' : null,
+      ...(command ? commandDetails(panel, action) : []),
+      completed && action.type === 'setRank' && Object.hasOwn(RANK_PLACES, action.result?.where) ? RANK_PLACES[action.result.where] : null,
+      // What a game said a command did
+      completed && command && typeof action.result === 'string' ? action.result : null,
     ].filter(Boolean);
+    // Commands don't have to be run on anyone
+    const subject = action.targetId ? userLink(panel, action.targetId, action.targetName) : command ? null : element('span', { text: 'Every server' });
     return element(
       'li',
       { class: 'srx-action' },
-      badge(name, TYPE_KINDS[name] ?? 'muted'),
+      badge(name, command ? 'accent' : TYPE_KINDS[name] ?? 'muted'),
       element(
         'div',
         { class: 'srx-action-main' },
         element(
           'p',
           {},
-          action.targetId ? userLink(panel, action.targetId, action.targetName) : element('span', { text: 'Every server' }),
-          details.length ? element('span', { class: 'srx-muted', text: ` · ${details.join(' · ')}` }) : null
+          subject,
+          action.type === 'setRank' ? [' → ', givenRank(panel, action)] : null,
+          details.length ? element('span', { class: 'srx-muted', text: `${subject ? ' · ' : ''}${details.join(' · ')}` }) : null
         ),
         element(
           'p',
@@ -1408,6 +1453,7 @@
       kick: 'Kick',
       warn: 'Warn',
       announce: 'Announce',
+      setRank: 'Change ranks',
       manageInfractions: 'Delete infractions',
       manageConnection: 'Manage the connection',
     };
@@ -1622,8 +1668,61 @@
           fact('In game', online ? `In server ${shortJob(online.jobId)}` : 'Not in a server')
         ),
         banStatus(ban, data.banSource),
-        element('div', { class: 'srx-actions' }, actions, refresh, robloxProfile(user.userId, 'Roblox profile'))
+        element('div', { class: 'srx-actions' }, actions, refresh, robloxProfile(user.userId, 'Roblox profile')),
+        rankChange(panel, data)
       )
+    );
+  }
+
+  // Changing a player's SRX rank, like SetRank in-game: players with your rank or lower can be given any rank lower than
+  // yours
+  function rankChange(panel, data) {
+    const { experience, me } = panel.data;
+    if (data.owner || !me.permissions.setRank) return null;
+    if (!experience.actions.includes('setRank')) return muted('Update SRX to 3.2 to change ranks here.');
+    if (data.rank && data.rank.id > me.rankId) return muted("Their rank is higher than yours, so you can't change it.");
+    const ranks = experience.ranks.filter((rank) => rank.id < me.rankId).sort((a, b) => b.id - a.id);
+    if (!ranks.length) return muted('There are no ranks lower than yours to give.');
+
+    let current = data.rank?.id ?? null;
+    const listed = ranks.some((rank) => rank.id === current);
+    const id = nextId('rank');
+    const select = element(
+      'select',
+      { id, class: 'srx-input srx-select', 'aria-describedby': `${id}-hint` },
+      listed ? null : element('option', { value: '', text: 'Choose a rank', disabled: true, selected: true }),
+      ranks.map((rank) => element('option', { value: String(rank.id), text: rank.name, selected: rank.id === current }))
+    );
+    const change = button('Change rank', { kind: 'primary', iconName: 'shield' });
+    // Only once a different rank is picked
+    const sync = () => {
+      change.disabled = select.value === '' || Number(select.value) === current;
+    };
+    select.addEventListener('change', sync);
+    sync();
+    change.addEventListener('click', async () => {
+      const rankId = Number(select.value);
+      change.disabled = true;
+      try {
+        done(SENT.setRank, await sendAction(panel, 'setRank', { target: String(data.user.userId), rankId }));
+        current = rankId;
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+      sync();
+    });
+    return element(
+      'div',
+      { class: 'srx-field' },
+      element('label', { for: id, class: 'srx-label', text: 'Change rank' }),
+      element('div', { class: 'srx-rank-change-row' }, select, change),
+      element('p', {
+        id: `${id}-hint`,
+        class: 'srx-hint',
+        text: experience.saveRanks
+          ? "Applies straight away if they're in a server, and is kept for their next visits. Rank binds (groups, game passes, ...) still come first."
+          : "Applies straight away if they're in a server, until they leave (SaveRanks is off).",
+      })
     );
   }
 
@@ -1703,6 +1802,122 @@
     fill(content, section('Find a player', form), result);
     if (next.user) loadUser(panel, next.user, result, scope);
     else fill(result, card(muted('Look up a player to see their ban and infractions, and to warn, kick or ban them.')));
+  }
+
+  // ---------- commands ----------
+
+  // Cross-server commands that have a place of their own on the panel, and where it is
+  const COMMAND_PLACES = new Map([
+    ['ban', { tab: 'bans', text: 'Ban players from the Bans tab, or from their profile in User lookup.' }],
+    ['unban', { tab: 'users', text: 'Unban players from their profile in User lookup, or from the Bans tab.' }],
+    ['kick', { tab: 'users', text: 'Kick players from their profile in User lookup.' }],
+    ['warn', { tab: 'users', text: 'Warn players from their profile in User lookup.' }],
+    ['setrank', { tab: 'users', text: "Change a player's rank from their profile in User lookup." }],
+    ['globalannounce', { tab: 'overview', text: 'Make announcements from the Overview tab.' }],
+  ]);
+  // Text parameters that get a bigger box
+  const LONG_PARAM = /MESSAGE|REASON|NOTES/i;
+
+  // A form field for a parameter of a command: a player by username or user ID, or text
+  function paramField(param) {
+    const label = `${paramLabel(param.name)}${param.required ? ' (required)' : ''}`;
+    const hint = param.description || undefined;
+    if (!param.user) {
+      return textField(param.name, label, { multiline: LONG_PARAM.test(param.name), maxLength: LIMITS.arg, required: param.required, hint });
+    }
+    const field = textField(param.name, label, {
+      required: param.required,
+      placeholder: 'Username or user ID',
+      hint,
+      extra: { pattern: '[A-Za-z0-9_]{3,20}|[0-9]{1,20}', title: 'A Roblox username or user ID', spellcheck: 'false' },
+    });
+    // In-game, "all" is everyone in the server
+    field.input.addEventListener('input', () => {
+      field.input.setCustomValidity(field.value().toLowerCase() === 'all' ? "Enter one player. Commands from the web panel can't be run on everyone." : '');
+    });
+    return field;
+  }
+
+  function runCommand(panel, command) {
+    return openDialog({
+      title: `Run ${command.name}`,
+      intro: command.description || null,
+      fields: command.params.map(paramField),
+      submitLabel: `Run ${command.name}`,
+      onSubmit: async (fieldValues) => {
+        const args = Object.fromEntries(Object.entries(fieldValues).filter(([, value]) => value !== ''));
+        const result = await sendAction(panel, 'command', { command: command.name, args });
+        done(`${command.name} sent.`, result);
+        return result;
+      },
+    });
+  }
+
+  // A cross-server command: what it does, the rank it needs, and where to run it (if you can)
+  function commandItem(panel, command, runnable) {
+    const { experience, me } = panel.data;
+    const allowed = me.permissions.commands.includes(command.name);
+    const rank = experience.ranks.find((item) => item.id === command.level);
+    const place = COMMAND_PLACES.get(command.name.toLowerCase());
+    const tab = place && TABS.find((item) => item.id === place.tab);
+    let open = null;
+    if (tab && allowed) {
+      open = appLink(experienceUrl(panel.universeId, tab.id), { class: 'srx-button srx-button-small' }, icon(tab.icon, 16), tab.label);
+    } else if (!place && allowed && runnable) {
+      open = button('Run', { small: true, kind: 'primary', iconName: 'arrow', 'aria-label': `Run ${command.name}`, onClick: () => runCommand(panel, command) });
+    }
+    return element(
+      'li',
+      { class: 'srx-command' },
+      element(
+        'div',
+        { class: 'srx-command-main' },
+        element('h3', { text: command.name }),
+        command.description ? element('p', { class: 'srx-command-description', text: command.description }) : null,
+        element(
+          'p',
+          { class: 'srx-command-meta' },
+          element(
+            'span',
+            {},
+            command.lockToRank ? 'Only for' : 'Needs',
+            rankChip(rank?.name ?? `Rank ${command.level}`, rank?.colour),
+            command.lockToRank ? null : 'or higher'
+          ),
+          element('span', { class: allowed ? 'srx-yes' : 'srx-no' }, icon(allowed ? 'check' : 'close', 16), allowed ? 'You can run it' : "Your rank can't run it")
+        ),
+        place ? element('p', { class: 'srx-muted srx-small', text: place.text }) : null
+      ),
+      open
+    );
+  }
+
+  // The commands the game lets staff run on players in any server, which can be run from the panel too
+  function renderCommands({ panel, content }) {
+    const { experience } = panel.data;
+    if (!experience.configured) {
+      fill(
+        content,
+        section(
+          'Cross-server commands',
+          card(muted("The game hasn't sent its SRX settings yet. Its cross-server commands show up here once one of its servers has connected."))
+        )
+      );
+      return;
+    }
+    const runnable = experience.actions.includes('command');
+    const commands = experience.crossServerCommands;
+    fill(
+      content,
+      section(
+        'Cross-server commands',
+        muted('Commands that reach players in any server, so they can be run from here too. The ones with a place of their own on the panel open it.'),
+        runnable ? null : alertBox('Update SRX to 3.2 to run these here.', 'info'),
+        commands.length
+          ? element('ul', { class: 'srx-list' }, commands.map((command) => commandItem(panel, command, runnable)))
+          : card(muted('This game has no cross-server commands.'))
+      )
+    );
   }
 
   // ---------- actions ----------
@@ -2322,7 +2537,8 @@
 
   let hostedNoticeShown = false;
 
-  // Only on the SR Studios website: the panel there is moving to a paid service. Dismissing it hides it for 30 days.
+  // Only on the SR Studios website: the panel there runs on free hosting, and may be removed once its free usage limits
+  // run out. Dismissing the notice hides it for 30 days.
   function showHostedNotice() {
     if (!state.me.hostedNotice || hostedNoticeShown) return;
     hostedNoticeShown = true;
@@ -2343,7 +2559,7 @@
         'p',
         {},
         element('strong', { text: 'Heads up: ' }),
-        'the SRX Web Panel on the SR Studios website runs on free hosting and database tiers. Once their free usage limits run out, the web panel will be removed from this website and offered as a paid service instead. You can already ',
+        'the SRX Web Panel on the SR Studios website runs on free hosting and database tiers. Once their free usage limits run out, the web panel will be removed from this website, and a paid service might be offered in its place. You can already ',
         element('a', { href: SELF_HOSTING_GUIDE, target: '_blank', rel: 'noopener', text: 'host your own copy' }),
         ' for free.'
       ),

@@ -681,7 +681,8 @@ textarea.srx-input {
 
 .srx-ban,
 .srx-action,
-.srx-infraction {
+.srx-infraction,
+.srx-command {
   display: flex;
   align-items: flex-start;
   gap: 0.85rem;
@@ -693,13 +694,15 @@ textarea.srx-input {
 
 .srx-ban p,
 .srx-action p,
-.srx-infraction p {
+.srx-infraction p,
+.srx-command p {
   margin: 0;
 }
 
 .srx-ban-main,
 .srx-action-main,
-.srx-infraction-main {
+.srx-infraction-main,
+.srx-command-main {
   display: grid;
   flex: 1;
   gap: 0.3rem;
@@ -986,6 +989,48 @@ textarea.srx-input {
 
 .srx-ban-status-banned .srx-icon {
   color: var(--danger);
+}
+
+/* Changing a player's rank, on their profile */
+.srx-rank-change-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+/* ---------- commands: the experience's cross-server commands ---------- */
+
+/* On small screens, where a command's button doesn't fit beside it, the button goes underneath */
+.srx-command-main {
+  flex-basis: 16rem;
+}
+
+.srx-command h3 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.srx-command-description {
+  overflow-wrap: anywhere;
+}
+
+/* The rank a command needs, and whether yours can run it */
+.srx-command-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 1.1rem;
+  font-size: 0.88rem;
+}
+
+.srx-command-meta > span {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
 }
 
 /* ---------- logs: the experience's Logs tab ---------- */
@@ -1519,7 +1564,7 @@ button.srx-log-user-name:hover {
   gap: 0.3rem;
 }
 
-/* Only on the SR Studios website: the notice that the panel there is moving to a paid service */
+/* Only on the SR Studios website: the notice that the panel there runs on free hosting, and may not stay there */
 .srx-hosted {
   display: flex;
   align-items: flex-start;
@@ -2301,7 +2346,8 @@ a.srx-experience:hover {
 
   .srx-ban,
   .srx-action,
-  .srx-infraction {
+  .srx-infraction,
+  .srx-command {
     flex-wrap: wrap;
   }
 

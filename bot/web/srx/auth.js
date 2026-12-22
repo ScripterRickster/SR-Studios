@@ -92,8 +92,8 @@ function isBrowserRateLimited(req, res, limiters, session = getSrxSession(req)) 
 
 // Returns the router for /srx/login, /srx/logout and /api/srx/me, and `loginLimited(req, res)`, the log-in rate limit
 // (by IP address), which the website's other log-in routes share. Logging in is the website's (auth.js): the panel uses
-// the same log-in as the rest of the website. `hostedNotice` shows the notice about the hosted panel moving to a paid
-// service, which is only for the SR Studios website itself.
+// the same log-in as the rest of the website. `hostedNotice` shows the notice about the hosted panel's free hosting
+// limits, which is only for the SR Studios website itself.
 function createSrxAuth(limiters, { hostedNotice = false } = {}) {
   const router = express.Router();
   const loginLimited = (req, res) =>

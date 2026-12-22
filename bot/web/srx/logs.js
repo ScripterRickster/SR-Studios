@@ -131,27 +131,35 @@ async function saveLogs(universeId, entries, { jobId, placeId }, now) {
 
 // ---------- actions taken on the web panel ----------
 
-// What the log says about an action taken on the web panel, like "Builderman banned Noob123 from the web panel"
-function webActionMessage({ type, actor, targetId, targetName }) {
+// What the log says about an action taken on the web panel, like "Builderman banned Noob123 from the web panel". `shown`
+// has names for what the action only has IDs of: `rank`, the name of the rank a rank change gives.
+function webActionMessage({ type, actor, targetId, targetName, params = {} }, shown = {}) {
   const who = actor?.username || `User ${actor?.userId}`;
   const whom = targetName || `user ${targetId}`;
   if (type === 'announce') return `${who} made an announcement from the web panel`;
   if (type === 'deleteInfraction') return `${who} deleted an infraction of ${whom} from the web panel`;
+  if (type === 'setRank') return `${who} changed ${whom}'s rank to ${shown.rank || `rank ${params.rankId}`} from the web panel`;
+  if (type === 'command') return `${who} ran ${params.command}${targetId ? ` on ${whom}` : ''} from the web panel`;
   return `${who} ${WEB_VERBS[type] ?? type} ${whom} from the web panel`;
 }
 
-// What an action taken on the web panel was sent with, for the log (nothing secret is ever in an action)
-function webActionArgs({ type, params = {} }) {
+// What an action taken on the web panel was sent with, for the log (nothing secret is ever in an action). A command's are
+// its arguments, with players by name in `shown.args` where they're known.
+function webActionArgs({ type, params = {} }, shown = {}) {
   const days = params.durationDays;
-  const args = withoutEmpty({
-    reason: params.reason,
-    privateReason: params.privateReason,
-    duration: type === 'ban' ? (days ? `${days} day${days === 1 ? '' : 's'}` : 'Permanent') : null,
-    excludeAlts: type === 'ban' ? params.excludeAlts : null,
-    appliedViaCloud: params.appliedViaCloud || null,
-    message: params.message,
-    infractionId: params.infractionId,
-  });
+  const args =
+    type === 'command'
+      ? withoutEmpty({ ...params.args, ...shown.args })
+      : withoutEmpty({
+          rank: type === 'setRank' ? shown.rank || `Rank ${params.rankId}` : null,
+          reason: params.reason,
+          privateReason: params.privateReason,
+          duration: type === 'ban' ? (days ? `${days} day${days === 1 ? '' : 's'}` : 'Permanent') : null,
+          excludeAlts: type === 'ban' ? params.excludeAlts : null,
+          appliedViaCloud: params.appliedViaCloud || null,
+          message: params.message,
+          infractionId: params.infractionId,
+        });
   return Object.keys(args).length ? args : null;
 }
 
@@ -159,8 +167,9 @@ function webActionArgs({ type, params = {} }) {
 const webActionLogId = (action) => `web-${action._id}`;
 
 // Logs an action taken on the web panel (anything but a lookup) as a moderation entry, waiting for a game server to run
-// it. The action goes ahead either way, so failures are only reported.
-async function logWebAction(action) {
+// it. `shown` has names for what the action only has IDs of (see webActionMessage and webActionArgs). The action goes
+// ahead either way, so failures are only reported.
+async function logWebAction(action, shown = {}) {
   if (action.type === 'lookup') return;
   try {
     const now = new Date();
@@ -172,12 +181,13 @@ async function logWebAction(action) {
         kind: 'web-action',
         level: 'info',
         at: action.createdAt ?? now,
-        message: webActionMessage(action),
+        message: webActionMessage(action, shown),
         count: 1,
         actor: { userId: action.actor?.userId ?? null, username: action.actor?.username ?? null },
         target: action.targetId ? { userId: action.targetId, username: action.targetName ?? null } : null,
-        command: action.type,
-        args: webActionArgs(action),
+        // A command is logged by its name, like the commands run in-game
+        command: action.type === 'command' ? action.params?.command : action.type,
+        args: webActionArgs(action, shown),
         source: 'web',
         receivedAt: now,
       })

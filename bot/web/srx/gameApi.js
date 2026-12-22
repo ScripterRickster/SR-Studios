@@ -228,7 +228,7 @@ function createGameRouter(limiters, { unconnected = createCache(10_000), keyHash
       ok: true,
       experience: { universeId, name: experience.name ?? '' },
       configNeeded: configWanted && !config,
-      pendingActions: await SrxAction.countDocuments(records.claimableFilter(universeId, now)),
+      pendingActions: await SrxAction.countDocuments(records.claimableFilter(universeId, now, req.srx.version)),
       heartbeatAfter: heartbeatAfter(activeServers),
       pollAfter: pollAfter(activeServers),
       web: { url: `${getBaseUrl() || `${req.protocol}://${req.get('host')}`}/srx` },
@@ -290,7 +290,7 @@ function createGameRouter(limiters, { unconnected = createCache(10_000), keyHash
     const now = new Date();
     const requested = parseInteger(req.query.limit, -1e9, 1e9);
     const count = requested === null ? 10 : Math.min(25, Math.max(1, requested));
-    const actions = await records.claimActions(universeId, jobId, count, now);
+    const actions = await records.claimActions(universeId, jobId, count, now, req.srx.version);
     res.json({ actions: actions.map(records.gameAction), pollAfter: pollAfter(records.freshServers(experience, now.getTime()).length) });
   });
 

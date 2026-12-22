@@ -27,7 +27,7 @@ function startWebServer(client) {
   server.get(["/", "/index", "/index.html"], sendHomePage);
   loadProducts();
 
-  // The SRX Web Panel (/srx) and its APIs, with the notice that it's moving to a paid service here
+  // The SRX Web Panel (/srx) and its APIs, with the notice about its free hosting limits here
   const srx = createSrxRouter(client, { hostedNotice: true });
   // Logging in to the website with Discord or Roblox, and linking the two accounts (/account). They share the SRX Web
   // Panel's log-in rate limit.

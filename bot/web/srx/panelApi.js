@@ -25,6 +25,7 @@ const {
   isObject,
   parseId,
   parseInteger,
+  clip,
   cleanText,
   isUsername,
   isInfractionId,
@@ -36,13 +37,29 @@ const BODY_LIMIT = '32kb';
 const BANS_PAGE = 50;
 const MAX_QUEUED = 200;
 const MAX_INFRACTIONS = 200;
-const ACTION_TYPES = ['ban', 'unban', 'kick', 'warn', 'announce', 'lookup', 'deleteInfraction'];
+const ACTION_TYPES = records.WEB_ACTIONS;
 const INCIDENT_SOURCES = ['web', 'web-login', 'game-api', 'game-auth', 'game-remote'];
 const LIMITER_NAME = /^[a-z0-9-]{1,40}$/;
 const OPEN_CLOUD_KEY = /^[A-Za-z0-9+/=._-]{20,4000}$/;
 const GUID = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/i;
 const NO_OPEN_CLOUD = { bans: false, datastores: false, messaging: false };
-const VERBS = { ban: 'ban players', unban: 'unban players', kick: 'kick players', warn: 'warn players', announce: 'make announcements' };
+const VERBS = {
+  ban: 'ban players',
+  unban: 'unban players',
+  kick: 'kick players',
+  warn: 'warn players',
+  announce: 'make announcements',
+  setRank: 'change ranks',
+};
+// What games need SRX 3.2 or newer for
+const UNSUPPORTED = {
+  setRank: "This game's version of SRX can't change ranks from the web panel. Update SRX to 3.2 or newer.",
+  command: "This game's version of SRX can't run commands from the web panel. Update SRX to 3.2 or newer.",
+};
+// Cross-server commands with their own place on the panel, which aren't sent as commands
+const DEDICATED_COMMANDS = ['ban', 'unban', 'kick', 'warn', 'setrank'];
+// How long each argument of a command can be
+const MAX_ARG = 400;
 
 const iso = (date) => (date ? new Date(date).toISOString() : null);
 const notFound = () =>
@@ -80,6 +97,86 @@ async function findUser(query) {
   if (!user) throw new RequestError(404, 'user_not_found', "There's no Roblox user with that username or ID.");
   return user;
 }
+
+// The rank a rank change gives: one of the experience's ranks, lower than the actor's (like SetRank in-game)
+function rankToGive(experience, actorRank, value) {
+  const id = parseInteger(value, -Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);
+  if (id === null) throw badRequest('Choose the rank to give them.');
+  const rank = (Array.isArray(experience.config?.ranks) ? experience.config.ranks : []).find((item) => item.id === id);
+  if (!rank) throw badRequest("That rank doesn't exist in this experience.");
+  if (!(rank.id < actorRank.id)) throw new RequestError(403, 'forbidden', 'You can only give ranks lower than yours.');
+  return rank;
+}
+
+// The cross-server command a command action runs, by name (in any case): one without a place of its own on the panel,
+// which the member can run
+function runnableCommand({ experience, permissions }, name) {
+  const key = typeof name === 'string' ? name.trim().toLowerCase() : '';
+  const commands = Array.isArray(experience.config?.commands) ? experience.config.commands : [];
+  const command = commands.find((item) => item.name.toLowerCase() === key);
+  if (DEDICATED_COMMANDS.includes(key)) {
+    throw badRequest(`${command?.name ?? name.trim()} has its own place on the web panel, so it can't be run as a command.`);
+  }
+  if (!command) throw badRequest("That command doesn't exist in this experience.");
+  if (!command.crossServer) throw badRequest(`${command.name} isn't a cross-server command, so it can't be run from the web panel.`);
+  if (!permissions.commands.includes(command.name)) throw new RequestError(403, 'forbidden', `Your rank can't run ${command.name} in this experience.`);
+  return command;
+}
+
+// The arguments of a command, checked like in-game: only its parameters, the required ones given, text of up to 400
+// characters, and players (by username or user ID) the member can run it on. Players are sent by user ID. Returns { args,
+// names, target }: the arguments, the players in them by name, and the first of them (null without any).
+async function commandArgs({ experience, rank }, command, value) {
+  if (value != null && !isObject(value)) throw badRequest("The command's arguments couldn't be read.");
+  const given = value ?? {};
+  const params = Array.isArray(command.params) ? command.params : [];
+  const unknown = Object.keys(given).find((key) => !params.some((param) => param.name === key));
+  if (unknown !== undefined) throw badRequest(`${command.name} has no parameter called "${clip(unknown, 32)}".`);
+
+  // Everything is checked before any players are looked up
+  const texts = params.map((param) => {
+    const raw = Object.hasOwn(given, param.name) ? given[param.name] : undefined;
+    const text = cleanText(typeof raw === 'number' ? String(raw) : raw, MAX_ARG, param.name, { required: param.required, multiline: !param.user });
+    if (param.user && text.toLowerCase() === 'all') {
+      throw badRequest(`${param.name} has to be one player: commands from the web panel can't be run on everyone.`);
+    }
+    return text;
+  });
+
+  const args = {};
+  const names = {};
+  let target = null;
+  for (const [index, param] of params.entries()) {
+    const text = texts[index];
+    if (!text) continue;
+    if (!param.user) {
+      args[param.name] = text;
+      continue;
+    }
+    const player = await findUser(text);
+    const problem = access.targetProblem('command', rank, (await access.resolveAccess(experience, player)).rank, { command: command.name, param });
+    if (problem) throw new RequestError(403, 'forbidden', problem);
+    args[param.name] = String(player.userId);
+    names[param.name] = player.username;
+    target ??= player;
+  }
+  return { args, names, target };
+}
+
+// The experience's ranks and cross-server commands, for rank changes and the Commands tab
+const ranksJson = (experience) =>
+  (Array.isArray(experience.config?.ranks) ? experience.config.ranks : []).map((rank) => ({ id: rank.id, name: rank.name, colour: rank.colour ?? null }));
+
+const crossServerCommandsJson = (experience) =>
+  (Array.isArray(experience.config?.commands) ? experience.config.commands : [])
+    .filter((command) => command.crossServer)
+    .map((command) => ({
+      name: command.name,
+      description: command.description ?? '',
+      level: command.level,
+      lockToRank: Boolean(command.lockToRank),
+      params: Array.isArray(command.params) ? command.params : [],
+    }));
 
 // Ban details in the shape the panel shows them
 function banJson({ userId = null, startTime, durationSeconds, displayReason, privateReason, staff = null, excludeAltAccounts = null }) {
@@ -603,6 +700,11 @@ function createPanelRouter(limiters, { unconnected, keyHashes } = {}) {
         openCloud: openCloudSummary(experience),
         configured: Boolean(experience.config),
         excludeAltsInBans: Boolean(experience.config?.excludeAltsInBans),
+        // The web action types the game can run, and what rank changes and the Commands tab need
+        actions: records.gameActions(experience),
+        saveRanks: Boolean(experience.config?.saveRanks),
+        ranks: ranksJson(experience),
+        crossServerCommands: crossServerCommandsJson(experience),
       },
       me: {
         role: rank.owner ? 'owner' : 'staff',
@@ -673,7 +775,10 @@ function createPanelRouter(limiters, { unconnected, keyHashes } = {}) {
     if (type === 'deleteInfraction') {
       return res.status(201).json({ action: records.webAction(await deleteInfraction(res.locals, body.infractionId)) });
     }
-    if (type !== 'lookup' && !permissions[type]) {
+    if (UNSUPPORTED[type] && !records.gameActions(experience).includes(type)) throw new RequestError(400, 'unsupported', UNSUPPORTED[type]);
+    // Whether the member can run a command depends on the command
+    const command = type === 'command' ? runnableCommand(res.locals, body.command) : null;
+    if (type !== 'lookup' && !command && !permissions[type]) {
       throw new RequestError(403, 'forbidden', `Your rank can't ${VERBS[type]} in this experience.`);
     }
     await checkQueue(universeId);
@@ -683,14 +788,27 @@ function createPanelRouter(limiters, { unconnected, keyHashes } = {}) {
     let target = null;
     let params = {};
     let warning = null;
+    // Names for the log, for what the action only has IDs of
+    let shown = {};
 
     if (type === 'announce') {
       params = { message: cleanText(body.message, 200, 'The announcement', { required: true }) };
+    } else if (command) {
+      const checked = await commandArgs(res.locals, command, body.args);
+      target = checked.target;
+      params = { command: command.name, args: checked.args, actorRankId: rank.id };
+      shown = { args: checked.names };
     } else {
+      const newRank = type === 'setRank' ? rankToGive(experience, rank, body.rankId) : null;
       target = await findUser(typeof body.target === 'number' ? String(body.target) : body.target);
       if (type !== 'lookup') {
         const problem = access.targetProblem(type, rank, (await access.resolveAccess(experience, target)).rank);
         if (problem) throw new RequestError(403, 'forbidden', problem);
+      }
+      // Games check the rules again with the player's rank in-game, against the actor's rank here
+      if (newRank) {
+        params = { rankId: newRank.id, actorRankId: rank.id };
+        shown = { rank: newRank.name };
       }
     }
 
@@ -774,12 +892,16 @@ function createPanelRouter(limiters, { unconnected, keyHashes } = {}) {
       actor: { userId: user.userId, username: user.username },
       createdAt: now,
     });
-    console.log(`SRX Web Panel: ${user.username} sent ${type}${target ? ` for ${target.username}` : ''} to experience ${universeId}`);
-    await logs.logWebAction(action.toObject());
+    const what = command ? `command ${command.name}` : type;
+    console.log(`SRX Web Panel: ${user.username} sent ${what}${target ? ` for ${target.username}` : ''} to experience ${universeId}`);
+    await logs.logWebAction(action.toObject(), shown);
 
-    if (!servers.length && !params.appliedViaCloud) {
+    const inServer = Boolean(target) && servers.some((server) => server.players?.includes(target.userId));
+    if (type === 'setRank' && !inServer && !experience.config?.saveRanks) {
+      warning ??= `${target.username} isn't in a server right now, and this game doesn't save ranks (SaveRanks is off), so the change only works if they join before a game server picks it up.`;
+    } else if (!servers.length && !params.appliedViaCloud) {
       warning ??= 'No game servers are running right now, so this will happen when one starts.';
-    } else if ((type === 'kick' || type === 'warn') && !servers.some((server) => server.players?.includes(target.userId))) {
+    } else if ((type === 'kick' || type === 'warn') && !inServer) {
       warning ??= `${target.username} isn't in a server right now, so the ${type} will only be recorded.`;
     }
     res.status(201).json({ action: records.webAction(action.toObject()), ...(warning ? { warning } : {}) });

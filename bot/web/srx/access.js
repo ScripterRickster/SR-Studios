@@ -361,15 +361,15 @@ async function resolveAccess(experience, user) {
   return { rank, staff };
 }
 
-const PERMISSION_COMMANDS = { ban: 'ban', unban: 'unban', kick: 'kick', warn: 'warn', announce: 'globalannounce' };
+const PERMISSION_COMMANDS = { ban: 'ban', unban: 'unban', kick: 'kick', warn: 'warn', announce: 'globalannounce', setRank: 'setrank' };
 
-// What someone with `rank` can do on the panel
+// What someone with `rank` can do on the panel. `commands` are the names of the cross-server commands they can run.
 function getPermissions(experience, rank) {
   const owner = Boolean(rank?.owner);
   const commands = Array.isArray(experience.config?.commands) ? experience.config.commands : [];
   const canRun = (name) => {
     if (owner) return true;
-    const command = commands.find((item) => item.name.toLowerCase() === name);
+    const command = commands.find((item) => item.name.toLowerCase() === name.toLowerCase());
     if (!rank || !command) return false;
     return command.lockToRank ? rank.id === command.level : rank.id >= command.level;
   };
@@ -379,16 +379,25 @@ function getPermissions(experience, rank) {
     ...permissions,
     manageInfractions: owner || (Boolean(rank) && Number.isInteger(manageRank) && rank.id >= manageRank),
     manageConnection: owner,
+    commands: commands.filter((command) => command.crossServer && canRun(command.name)).map((command) => command.name),
   };
 }
 
-// Why someone with `actorRank` can't do `type` to someone with `targetRank`, or null if they can. Same rules as in-game.
-function targetProblem(type, actorRank, targetRank) {
+// Why someone with `actorRank` can't do `type` to someone with `targetRank`, or null if they can. Same rules as in-game:
+// bans need a lower rank than yours, and kicks, warnings and rank changes the same rank as yours or lower. For a command
+// (named `command`), it's what its player parameter `param` says: the same rank or lower, a lower rank (requireLower) or
+// any rank (anyRank). Nothing can be done to the experience's owner.
+function targetProblem(type, actorRank, targetRank, { command, param } = {}) {
   if (targetRank?.owner) return "The experience owner can't be targeted.";
   const target = targetRank?.id ?? -Infinity;
   if (type === 'ban' && !(target < actorRank.id)) return 'You can only ban players with a lower rank than yours.';
   if ((type === 'kick' || type === 'warn') && !(target <= actorRank.id)) {
     return `You can only ${type} players with the same rank as you or lower.`;
+  }
+  if (type === 'setRank' && !(target <= actorRank.id)) return 'You can only change the rank of players with the same rank as you or lower.';
+  if (type === 'command' && !param?.anyRank) {
+    if (param?.requireLower && !(target < actorRank.id)) return `You can only run ${command} on players with a lower rank than yours.`;
+    if (!(target <= actorRank.id)) return `You can only run ${command} on players with the same rank as you or lower.`;
   }
   return null;
 }
