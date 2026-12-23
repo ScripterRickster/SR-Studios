@@ -3,8 +3,8 @@ const mongoose = require('mongoose');
 // The bot and website use two databases:
 // - `mongodb` (MongoDB Atlas, 512 MB) keeps what's read all the time and stays small: server settings, Discord <-> Roblox
 //   links, tickets and their transcripts (deleted after their retention period), the home page's products, and the SRX
-//   Web Panel's experiences, staff and action queue. bot/index.js connects to it, and models made with
-//   `mongoose.model(...)` use it.
+//   Web Panel's experiences (and which ones it's turned off for), staff and action queue. bot/index.js connects to it,
+//   and models made with `mongoose.model(...)` use it.
 // - `azuredb` (Azure DocumentDB, 32 GB) keeps the big history: SRX infractions and logs from every connected experience
 //   (logs for 30 days, up to a limit per experience) and the SRX rate-limit logs. Models made with `archive.model(...)`
 //   use it.

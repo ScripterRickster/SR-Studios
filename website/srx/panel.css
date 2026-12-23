@@ -1,6 +1,4 @@
-/* The SRX Web Panel (/srx). The experience panel has two looks, matching the in-game SRX panel the player picked:
-   V2 ([data-ui='v2']) and V3 ([data-ui='v3']). The experience list, the website owner's logs and dialogs outside a panel
-   use V3. */
+/* The SRX Web Panel (/srx), in the look of the in-game panel */
 
 @font-face {
   font-family: 'Inter';
@@ -12,8 +10,10 @@
 
 /* ---------- design tokens ---------- */
 
-/* Shared with the in-game V3 panel */
-[data-ui='v3'] {
+/* Shared with the in-game panel */
+.srx,
+.srx-dialog,
+.srx-toasts {
   --bg: #07090f;
   --surface: rgba(255, 255, 255, 0.06);
   --surface-hover: rgba(255, 255, 255, 0.1);
@@ -31,27 +31,6 @@
   --field: rgba(0, 0, 0, 0.28);
   --field-border: var(--border);
   --on-accent: #ffffff;
-}
-
-/* The in-game V2 panel: black, a white border and see-through white cards */
-[data-ui='v2'] {
-  --bg: #000000;
-  --surface: rgba(255, 255, 255, 0.1);
-  --surface-hover: rgba(255, 255, 255, 0.16);
-  --border: #ffffff;
-  --text: #ffffff;
-  --muted: rgba(255, 255, 255, 0.72);
-  --accent: #ffffff;
-  --danger: #ff0000;
-  --success: #3ddc84;
-  --warning: #ffb020;
-  --radius: 8px;
-  --card-radius: 8px;
-  --card-border: transparent;
-  --line: rgba(255, 255, 255, 0.22);
-  --field: rgba(255, 255, 255, 0.1);
-  --field-border: rgba(255, 255, 255, 0.35);
-  --on-accent: #000000;
 }
 
 /* ---------- the page ---------- */
@@ -869,15 +848,6 @@ textarea.srx-input {
   overflow-wrap: anywhere;
 }
 
-.srx-facts-stacked {
-  grid-template-columns: minmax(0, 1fr);
-  gap: 0.1rem;
-}
-
-.srx-facts-stacked dd + dt {
-  margin-top: 0.45rem;
-}
-
 .srx-permissions {
   display: flex;
   flex-wrap: wrap;
@@ -1381,7 +1351,7 @@ button.srx-log-user-name:hover {
   font-weight: 700;
 }
 
-/* ---------- logs: the website owner's filters (/srx/admin) ---------- */
+/* ---------- the filters of the website owner's pages (/srx/admin) ---------- */
 
 .srx-filters {
   display: grid;
@@ -1410,6 +1380,118 @@ button.srx-log-user-name:hover {
   align-items: center;
   gap: 0.5rem;
   min-height: 2.5rem;
+}
+
+/* ---------- the website owner's pages (/srx/admin), and every experience's web access ---------- */
+
+.srx-page-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.srx-page-nav [aria-current='page'] {
+  border-color: color-mix(in srgb, var(--accent) 70%, transparent);
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.srx-access {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1rem;
+  padding: 0.85rem 1rem;
+  border: 1px solid var(--card-border);
+  border-radius: var(--card-radius);
+  background: var(--surface);
+}
+
+.srx-access-main {
+  display: grid;
+  flex: 1 1 14rem;
+  gap: 0.3rem;
+  min-width: 0;
+}
+
+.srx-access h2 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.srx-access p {
+  margin: 0;
+}
+
+.srx-access-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem 1.1rem;
+  font-size: 0.88rem;
+}
+
+.srx-access-facts.srx-small {
+  font-size: 0.82rem;
+}
+
+/* A setting that's on or off (role="switch"), with the word next to it */
+.srx-switch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.6rem;
+  min-width: 5.2rem;
+  min-height: 2.4rem;
+  margin-left: auto;
+  padding: 0.3rem 0.4rem;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.88rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.srx-switch:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.srx-switch-track {
+  position: relative;
+  flex-shrink: 0;
+  width: 2.6rem;
+  height: 1.45rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--field);
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.srx-switch-track::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 0.2rem;
+  width: 1rem;
+  height: 1rem;
+  border-radius: 50%;
+  background: var(--muted);
+  transform: translateY(-50%);
+  transition: left 0.15s ease, background-color 0.15s ease;
+}
+
+.srx-switch[aria-checked='true'] .srx-switch-track {
+  border-color: transparent;
+  background: var(--success);
+}
+
+.srx-switch[aria-checked='true'] .srx-switch-track::after {
+  left: calc(100% - 1.2rem);
+  background: #ffffff;
 }
 
 /* ---------- logging in, the experience list and the website owner's logs ---------- */
@@ -1691,9 +1773,11 @@ a.srx-experience:hover {
   display: flex;
   min-height: min(860px, calc(100vh - 10rem));
   overflow: hidden;
+  border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--bg);
   color: var(--text);
+  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.5);
 }
 
 /* The player's in-game theme. panel.js sets the picture and its opacity (1 - the theme's transparency). */
@@ -1707,9 +1791,12 @@ a.srx-experience:hover {
   pointer-events: none;
 }
 
+/* A rail of sections on the left, with an accent bar on the open one, and a top bar with the title, a server chip and a
+   clock */
 .srx-frame {
   display: grid;
   flex: 1;
+  grid-template-columns: 236px minmax(0, 1fr);
   min-width: 0;
 }
 
@@ -1841,31 +1928,6 @@ a.srx-experience:hover {
   font-size: 0.82rem;
 }
 
-.srx-experience-info-head {
-  display: flex;
-  align-items: center;
-  gap: 0.65rem;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.srx-experience-info-head .srx-experience-icon {
-  width: 2.75rem;
-  height: 2.75rem;
-  border-radius: 10px;
-}
-
-/* V3: a rail of sections on the left, with an accent bar on the open one, and a top bar with the title, a server chip
-   and a clock */
-.srx-panel[data-ui='v3'] {
-  border: 1px solid var(--border);
-  box-shadow: 0 30px 80px rgba(0, 0, 0, 0.5);
-}
-
-.srx-panel[data-ui='v3'] .srx-frame {
-  grid-template-columns: 236px minmax(0, 1fr);
-}
-
 .srx-rail {
   display: flex;
   flex-direction: column;
@@ -1892,7 +1954,7 @@ a.srx-experience:hover {
   overflow-wrap: anywhere;
 }
 
-.srx-panel[data-ui='v3'] .srx-nav-item[aria-current='page']::before {
+.srx-nav-item[aria-current='page']::before {
   content: '';
   position: absolute;
   top: 0.45rem;
@@ -1928,163 +1990,6 @@ a.srx-experience:hover {
 
 .srx-topbar .srx-title {
   margin-right: auto;
-}
-
-/* V2: three columns (you, the sections and the servers on the left; the open section in the middle; staff and the
-   experience on the right), white text, bold underlined capital titles and see-through white cards */
-.srx-panel[data-ui='v2'],
-.srx-dialog[data-ui='v2'] {
-  border: 3px solid #ffffff;
-}
-
-.srx-panel[data-ui='v2'] .srx-frame {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 3fr) minmax(0, 1fr);
-  gap: 0.85rem;
-  padding: 0.85rem;
-}
-
-.srx-left,
-.srx-right {
-  display: flex;
-  flex-direction: column;
-  gap: 0.85rem;
-  min-width: 0;
-}
-
-.srx-center {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.srx-center-head {
-  padding: 0.5rem 0.25rem 0.85rem;
-}
-
-.srx-panel[data-ui='v2'] .srx-content {
-  padding: 0.25rem;
-}
-
-.srx-panel[data-ui='v2'] .srx-title,
-.srx-panel[data-ui='v2'] .srx-section-title,
-.srx-dialog[data-ui='v2'] .srx-dialog-title {
-  color: #ffffff;
-  font-weight: 700;
-  letter-spacing: 0.02em;
-  text-decoration: underline;
-  text-decoration-thickness: 2px;
-  text-transform: uppercase;
-  text-underline-offset: 0.25em;
-}
-
-.srx-panel[data-ui='v2'] .srx-section-title {
-  font-size: 0.95rem;
-}
-
-.srx-panel[data-ui='v2'] .srx-panel-user {
-  flex-direction: column;
-  padding: 1rem;
-  border-radius: 8px;
-  background: var(--surface);
-  text-align: center;
-}
-
-.srx-panel[data-ui='v2'] .srx-panel-user .srx-avatar {
-  width: 4.5rem;
-  height: 4.5rem;
-}
-
-.srx-panel[data-ui='v2'] .srx-panel-user .srx-user-names {
-  justify-items: center;
-}
-
-.srx-panel[data-ui='v2'] .srx-nav-item {
-  background: var(--surface);
-  color: #ffffff;
-  font-weight: 600;
-}
-
-.srx-panel[data-ui='v2'] .srx-nav-item:hover {
-  background: var(--surface-hover);
-}
-
-.srx-panel[data-ui='v2'] .srx-nav-item[aria-current='page'] {
-  background: #ffffff;
-  color: #000000;
-}
-
-.srx-panel[data-ui='v2'] .srx-back {
-  justify-content: center;
-  padding: 0.6rem;
-  border-radius: 8px;
-  background: var(--surface);
-  color: #ff0000;
-}
-
-.srx-panel[data-ui='v2'] .srx-back:hover {
-  background: var(--surface-hover);
-}
-
-[data-ui='v2'] .srx-button,
-[data-ui='v2'] .srx-input {
-  border-radius: 8px;
-}
-
-[data-ui='v2'] .srx-button {
-  border-color: transparent;
-}
-
-[data-ui='v2'] .srx-button-danger {
-  border-color: #ff0000;
-}
-
-[data-ui='v2'] .srx-badge {
-  border-radius: 6px;
-}
-
-[data-ui='v2'] .srx-badge-danger {
-  background: rgba(255, 0, 0, 0.2);
-  color: #ff5c5c;
-}
-
-[data-ui='v2'] .srx-external,
-[data-ui='v2'] .srx-user-link,
-[data-ui='v2'] .srx-details summary,
-[data-ui='v2'] button.srx-log-user-name,
-[data-ui='v2'] .srx-log-more summary {
-  color: #ffffff;
-  text-decoration: underline;
-}
-
-[data-ui='v2'] .srx-stat-icon {
-  background: rgba(255, 255, 255, 0.14);
-}
-
-[data-ui='v2'] .srx-toggle {
-  border-color: rgba(255, 255, 255, 0.35);
-  border-radius: 8px;
-  background: var(--surface);
-  color: #ffffff;
-}
-
-[data-ui='v2'] .srx-toggle:hover {
-  background: var(--surface-hover);
-}
-
-/* Like the open section in the V2 nav: white, with black text */
-[data-ui='v2'] .srx-toggle[aria-pressed='true'] {
-  border-color: #ffffff;
-  background: #ffffff;
-  color: #000000;
-}
-
-[data-ui='v2'] .srx-toggles .srx-toggle[aria-pressed='true']::before {
-  border-color: #000000;
-  background: #000000;
-}
-
-.srx [data-ui='v2'] .srx-toggle:focus-visible {
-  border-radius: 8px;
 }
 
 /* ---------- messages and dialogs ---------- */
@@ -2198,19 +2103,6 @@ a.srx-experience:hover {
 
 /* ---------- smaller screens: the sidebars fold away ---------- */
 
-@media (max-width: 1150px) {
-  .srx-panel[data-ui='v2'] .srx-frame {
-    grid-template-columns: minmax(210px, 1fr) minmax(0, 3fr);
-  }
-
-  .srx-panel[data-ui='v2'] .srx-right {
-    display: grid;
-    grid-column: 1 / -1;
-    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-    align-items: start;
-  }
-}
-
 @media (max-width: 860px) {
   .srx {
     padding-top: 1rem;
@@ -2220,12 +2112,11 @@ a.srx-experience:hover {
     min-height: 0;
   }
 
-  .srx-panel[data-ui='v3'] .srx-frame,
-  .srx-panel[data-ui='v2'] .srx-frame {
+  .srx-frame {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  /* V3: the rail turns into a bar along the top, with the sections in a row that scrolls sideways */
+  /* The rail turns into a bar along the top, with the sections in a row that scrolls sideways */
   .srx-rail {
     flex-direction: row;
     flex-wrap: wrap;
@@ -2269,11 +2160,11 @@ a.srx-experience:hover {
     gap: 0.25rem;
   }
 
-  .srx-panel[data-ui='v3'] .srx-nav-item {
+  .srx-nav-item {
     border-radius: 10px 10px 0 0;
   }
 
-  .srx-panel[data-ui='v3'] .srx-nav-item[aria-current='page']::before {
+  .srx-nav-item[aria-current='page']::before {
     top: auto;
     right: 0.6rem;
     bottom: 0;
@@ -2281,36 +2172,6 @@ a.srx-experience:hover {
     width: auto;
     height: 3px;
     border-radius: 3px 3px 0 0;
-  }
-
-  /* V2: the left column goes on top, its sections in a row that scrolls sideways */
-  .srx-panel[data-ui='v2'] .srx-left .srx-nav {
-    overflow-x: auto;
-    scrollbar-width: thin;
-    scrollbar-color: rgba(255, 255, 255, 0.25) transparent;
-  }
-
-  .srx-panel[data-ui='v2'] .srx-left .srx-nav ul {
-    display: flex;
-    width: max-content;
-  }
-
-  .srx-panel[data-ui='v2'] .srx-panel-user {
-    flex-direction: row;
-    text-align: left;
-  }
-
-  .srx-panel[data-ui='v2'] .srx-panel-user .srx-avatar {
-    width: 2.75rem;
-    height: 2.75rem;
-  }
-
-  .srx-panel[data-ui='v2'] .srx-panel-user .srx-user-names {
-    justify-items: start;
-  }
-
-  .srx-panel[data-ui='v2'] .srx-server-info {
-    display: none;
   }
 
   .srx-topbar {

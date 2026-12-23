@@ -8,6 +8,7 @@ const { isRateLimited, sendRateLimited, recordIncident, routeLabel, takeAll } = 
 const { isObject, list, bool, parseId, parseInteger, clip, isInfractionId, isJobId } = require('./validate');
 const records = require('./records');
 const logs = require('./logs');
+const { isTurnedOff } = require('./webAccess');
 
 const BODY_LIMIT = '256kb';
 const MAX_SERVERS = 2000;
@@ -28,6 +29,9 @@ const DAY_SECONDS = 24 * 60 * 60;
 const NOT_CONNECTED_TTL = 60 * 1000;
 // How long a connected universe's key hash is remembered, so floods of wrong keys don't each reach the database
 const KEY_HASH_TTL = 60 * 1000;
+// How many seconds game servers wait before asking again while the panel is turned off for their experience. SRX never
+// waits longer than this.
+const TURNED_OFF_RETRY = 600;
 // Incidents for requests that went over the row limits per request, or the rows an experience can store
 const BATCH_LIMIT = 'srx-game-batch';
 const STORED_LIMIT = 'srx-game-stored';
@@ -121,6 +125,16 @@ function createGameRouter(limiters, { unconnected = createCache(10_000), keyHash
       version: clip(req.get('x-srx-version') ?? '', 32),
     };
     if (isRateLimited(req, res, limiters.gameUniverse, String(universeId), gameIncident(req.srx))) return;
+    // A 429 is what makes game servers wait and then try again: they stop for good after a 401, so they'd have to be
+    // restarted once the panel is turned back on, and keep asking every few seconds after a 403
+    if (await isTurnedOff(universeId)) {
+      res.set('Retry-After', String(TURNED_OFF_RETRY));
+      return res.status(429).json({
+        error: 'turned_off',
+        message: 'The SRX Web Panel is turned off for this experience.',
+        retryAfter: TURNED_OFF_RETRY,
+      });
+    }
     next();
   });
 
@@ -182,7 +196,6 @@ function createGameRouter(limiters, { unconnected = createCache(10_000), keyHash
       maxPlayers: parseInteger(info.maxPlayers, 0, 1000) ?? 0,
       uptime: Math.round(Math.min(Math.max(Number(info.uptime) || 0, 0), 1e9)),
       version: clip(info.version, 32) || req.srx.version,
-      panelVersion: clip(info.panelVersion, 8),
       players,
       configHash,
       lastSeen: now,

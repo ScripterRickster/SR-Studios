@@ -6,11 +6,12 @@ const SrxInfraction = require('../../models/SrxInfraction');
 const SrxAction = require('../../models/SrxAction');
 const SrxIncident = require('../../models/SrxIncident');
 const { usesArchive } = require('../../db');
-const { fromOtherSite } = require('../auth');
+const { fromOtherSite, getSession } = require('../auth');
 const access = require('./access');
 const records = require('./records');
 const logs = require('./logs');
 const openCloud = require('./openCloud');
+const webAccess = require('./webAccess');
 const { getSrxSession, isSiteOwner, isBrowserRateLimited } = require('./auth');
 const {
   generateConnectionKey,
@@ -40,6 +41,8 @@ const MAX_INFRACTIONS = 200;
 const ACTION_TYPES = records.WEB_ACTIONS;
 const INCIDENT_SOURCES = ['web', 'web-login', 'game-api', 'game-auth', 'game-remote'];
 const LIMITER_NAME = /^[a-z0-9-]{1,40}$/;
+const OBJECT_ID = /^[a-f0-9]{24}$/;
+const TURNED_OFF = 'The owner of this website turned the SRX Web Panel off for this experience.';
 const OPEN_CLOUD_KEY = /^[A-Za-z0-9+/=._-]{20,4000}$/;
 const GUID = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/i;
 const NO_OPEN_CLOUD = { bans: false, datastores: false, messaging: false };
@@ -351,7 +354,6 @@ async function themeFor(experience, staff) {
   return {
     imageUrl,
     transparency: theme ? theme.transparency : 1,
-    uiVersion: staff?.uiVersion ?? experience.config?.defaultPanelVersion ?? 'v3',
     source,
   };
 }
@@ -458,6 +460,26 @@ function incidentPage(query, filter) {
     }));
 }
 
+// An experience in the website owner's list (see webAccess.js): who it belongs to, how busy it is and whether it can use
+// the panel. `experience` is null when it was disconnected while turned off.
+function listedJson({ experience, block }, icons, now) {
+  const { universeId, name, rootPlaceId, creator } = experience ?? block;
+  return {
+    universeId,
+    name: name ?? '',
+    iconUrl: icons.get(universeId) ?? null,
+    rootPlaceId: rootPlaceId ?? null,
+    creator: creatorJson(creator),
+    connected: Boolean(experience),
+    connectedBy: experience?.connectedBy?.username ?? null,
+    connectedAt: iso(experience?.connectedAt),
+    lastHeartbeatAt: iso(experience?.lastHeartbeatAt),
+    version: experience?.version ?? null,
+    online: experience ? onlineSummary(experience, now) : { servers: 0, players: 0 },
+    turnedOff: block ? { at: iso(block.turnedOffAt), by: block.turnedOffBy?.username ?? null } : null,
+  };
+}
+
 // The filters of an experience's Logs page: ?category=&level=&q=&userId=&jobId=&before=&limit=. Categories the viewer
 // can't see (`visible` are the ones they can) are left out without a word.
 function logFilters(query, visible) {
@@ -528,7 +550,26 @@ function createPanelRouter(limiters, { unconnected, keyHashes } = {}) {
     next();
   };
   const requireOwner = requirePermission('manageConnection', 'Only the owner of the experience can do this.');
-  const experienceRoute = [requireUser, loadExperience];
+
+  // For people who could use the panel for the experience, if the website owner hadn't turned it off. They're told so,
+  // with what the page needs to say which experience it is and to offer its owner to disconnect it.
+  async function requireTurnedOn(req, res, next) {
+    const { experience, permissions } = res.locals;
+    if (!(await webAccess.isTurnedOff(experience.universeId))) return next();
+    res.status(403).json({
+      error: 'turned_off',
+      message: TURNED_OFF,
+      experience: { universeId: experience.universeId, name: experience.name ?? '' },
+      owner: permissions.manageConnection,
+    });
+  }
+  const experienceRoute = [requireUser, loadExperience, requireTurnedOn];
+
+  // The website owner's list of experiences. They can't open or moderate them, unless they could anyway.
+  async function requireSiteOwner(req, res, next) {
+    if (!(await isSiteOwner(req))) throw new RequestError(403, 'forbidden', 'Only the owner of this website can do this.');
+    next();
+  }
 
   // Stops the queue from growing without end while no game servers are running
   async function checkQueue(universeId) {
@@ -572,6 +613,7 @@ function createPanelRouter(limiters, { unconnected, keyHashes } = {}) {
     const { user } = res.locals;
     const { usable, partial, groupRoles, ownedGroups } = await access.findPanelExperiences(user);
     const connectable = await access.findConnectableExperiences(user, ownedGroups, groupRoles);
+    const turnedOff = await webAccess.turnedOffIds();
     const icons = await orEmpty(
       access.getGameIcons([...usable.map(({ experience }) => experience.universeId), ...connectable.games.map((game) => game.universeId)])
     );
@@ -589,12 +631,14 @@ function createPanelRouter(limiters, { unconnected, keyHashes } = {}) {
           rankColour: rank.colour ?? null,
           online: onlineSummary(experience, now),
           lastHeartbeatAt: iso(experience.lastHeartbeatAt),
+          turnedOff: turnedOff.has(experience.universeId),
         })),
       connectable: connectable.games.map((game) => ({
         universeId: game.universeId,
         name: game.name,
         iconUrl: icons.get(game.universeId) ?? null,
         creator: creatorJson(game.creator),
+        turnedOff: turnedOff.has(game.universeId),
       })),
       ...(partial || connectable.partial
         ? { warning: "Roblox couldn't be reached, so some experiences may be missing. Try again in a moment." }
@@ -612,6 +656,7 @@ function createPanelRouter(limiters, { unconnected, keyHashes } = {}) {
     if (!(await access.isExperienceOwner({ universeId, creator: universe.creator }, user.userId))) {
       throw new RequestError(403, 'forbidden', 'Only the owner of an experience can connect it.');
     }
+    if (await webAccess.isTurnedOff(universeId)) throw new RequestError(403, 'turned_off', TURNED_OFF);
 
     const key = generateConnectionKey(universeId);
     const now = new Date();
@@ -680,7 +725,6 @@ function createPanelRouter(limiters, { unconnected, keyHashes } = {}) {
           maxPlayers: server.maxPlayers ?? 0,
           privateServer: Boolean(server.privateServer),
           version: server.version ?? null,
-          panelVersion: server.panelVersion ?? null,
           uptime: server.uptime ?? 0,
           lastSeen: iso(server.lastSeen),
         })),
@@ -949,8 +993,9 @@ function createPanelRouter(limiters, { unconnected, keyHashes } = {}) {
     res.json({ key, keyPrefix: connectionKeyPrefix(key) });
   });
 
-  // Disconnects the experience: its connection, staff list and actions that haven't run yet are deleted
-  router.delete('/experiences/:universeId', experienceRoute, requireOwner, async (req, res) => {
+  // Disconnects the experience: its connection, staff list and actions that haven't run yet are deleted. Owners can still
+  // do this with the panel turned off for it, so they can always have their Open Cloud key deleted.
+  router.delete('/experiences/:universeId', requireUser, loadExperience, requireOwner, async (req, res) => {
     const { experience, user } = res.locals;
     const { universeId } = experience;
     await SrxExperience.deleteOne({ _id: experience._id });
@@ -1000,6 +1045,44 @@ function createPanelRouter(limiters, { unconnected, keyHashes } = {}) {
     if (!(await isSiteOwner(req))) throw new RequestError(403, 'forbidden', 'Only the owner of this website can see these logs.');
     const page = await incidentPage(req.query, incidentFilter(req.query));
     res.json({ incidents: page.incidents.map((incident) => incidentJson(incident)), nextBefore: page.nextBefore });
+  });
+
+  // Every connected experience, for the website owner: ?q=&access=on|off&before=<nextCursor>&limit=
+  router.get('/admin/experiences', requireSiteOwner, async (req, res) => {
+    const given = (name) => req.query[name] !== undefined && req.query[name] !== '';
+    if (given('access') && !['on', 'off'].includes(req.query.access)) throw badRequest('access must be on or off.');
+    if (given('before') && !OBJECT_ID.test(req.query.before)) throw badRequest('Invalid cursor.');
+    const limit = req.query.limit === undefined ? 50 : parseInteger(req.query.limit, 1, 100);
+    if (limit === null) throw badRequest('limit must be a whole number from 1 to 100.');
+    const { items, nextCursor } = await webAccess.listExperiences({
+      search: cleanText(req.query.q, 100, 'The search'),
+      access: given('access') ? req.query.access : null,
+      before: given('before') ? req.query.before : null,
+      limit,
+    });
+    const icons = await orEmpty(access.getGameIcons(items.map(({ experience, block }) => (experience ?? block).universeId)));
+    const now = Date.now();
+    res.json({ experiences: items.map((item) => listedJson(item, icons, now)), nextCursor, counts: await webAccess.countExperiences() });
+  });
+
+  // Turns the panel off (or back on) for an experience: { webAccess: true or false }. Answers with it as it's listed now
+  // (without its icon, which the page already has), or null when it isn't listed any more.
+  router.put('/admin/experiences/:universeId', requireSiteOwner, async (req, res) => {
+    const universeId = parseId(req.params.universeId);
+    const allowed = isObject(req.body) ? req.body.webAccess : undefined;
+    if (!universeId || typeof allowed !== 'boolean') throw badRequest('Send webAccess as true or false.');
+    const session = getSession(req);
+    const by = {
+      robloxId: session?.roblox?.id ?? null,
+      discordId: session?.discord?.id ?? null,
+      username: (session?.roblox ?? session?.discord)?.username ?? null,
+    };
+    const item = allowed ? await webAccess.turnOn(universeId) : await webAccess.turnOff(universeId, by);
+    console.log(`SRX Web Panel: ${by.username} turned the panel ${allowed ? 'on' : 'off'} for experience ${universeId}`);
+    res.json({
+      experience: item.experience || item.block ? listedJson(item, new Map(), Date.now()) : null,
+      counts: await webAccess.countExperiences(),
+    });
   });
 
   router.use((req, res) => res.status(404).json({ error: 'not_found', message: 'There is no such endpoint.' }));

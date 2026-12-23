@@ -3,13 +3,13 @@ const { archive } = require('../db');
 
 const RETENTION_SECONDS = 30 * 24 * 60 * 60;
 
-// An entry of a connected experience's logs, sent by its game servers (SRX's own messages, moderation, help tickets,
-// joins and leaves, and chat) or written by the website for actions taken on the web panel
+// An entry of a connected experience's logs, sent by its game servers (SRX's own messages, moderation, players caught by
+// the anti-exploit, help tickets, joins and leaves, and chat) or written by the website for actions taken on the web panel
 const logSchema = new mongoose.Schema({
   universeId: { type: Number, required: true },
   // The ID the game gave the entry (a GUID), or "web-<action ID>" for an action taken on the web panel
   id: { type: String, required: true },
-  // system, moderation, helptickets, joins or chat
+  // system, moderation, security, helptickets, joins or chat
   category: { type: String, required: true },
   // What happened within the category, like "command" or "join"
   kind: String,

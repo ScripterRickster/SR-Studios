@@ -13,7 +13,6 @@ const staffSchema = new mongoose.Schema({
   isStaff: Boolean,
   // The panel theme they picked in-game. An empty assetId means no theme.
   theme: { assetId: String, transparency: Number },
-  uiVersion: String,
   lastSeenAt: Date,
 });
 staffSchema.index({ universeId: 1, userId: 1 }, { unique: true });

@@ -1,7 +1,7 @@
 // The SRX Web Panel (/srx and /srx/admin). Logged out, it offers logging in with Roblox (or with Discord, using the
 // Roblox account linked to it). Logged in, it lists the experiences you can moderate and opens a panel for each one, in
-// the look you picked for the in-game panel (V2 or V3) with your in-game theme behind it. Everything is built with DOM
-// methods and textContent: nothing from the server is ever parsed as HTML.
+// the look of the in-game panel with your in-game theme behind it. Everything is built with DOM methods and textContent:
+// nothing from the server is ever parsed as HTML.
 (() => {
   const app = document.getElementById('srx-app');
   if (!app) return;
@@ -227,10 +227,12 @@
   // ---------- talking to the website ----------
 
   class ApiError extends Error {
-    constructor(status, code, message) {
+    constructor(status, code, message, data = null) {
       super(message);
       this.status = status;
       this.code = code;
+      // The rest of what the website answered
+      this.data = data;
     }
   }
 
@@ -254,12 +256,12 @@
       state.me.user = null;
       queueMicrotask(render);
     }
-    throw new ApiError(res.status, data?.error ?? 'error', data?.message || `Something went wrong (error ${res.status}). Please try again.`);
+    throw new ApiError(res.status, data?.error ?? 'error', data?.message || `Something went wrong (error ${res.status}). Please try again.`, data);
   }
 
   // ---------- messages ----------
 
-  const toasts = element('div', { class: 'srx-toasts', 'data-ui': 'v3', 'aria-live': 'polite' });
+  const toasts = element('div', { class: 'srx-toasts', 'aria-live': 'polite' });
   document.body.append(toasts);
 
   function toast(message, kind = 'success') {
@@ -348,10 +350,8 @@
     textField('privateReason', 'Private notes', { multiline: true, maxLength: LIMITS.privateReason, placeholder: 'Only staff can see these' });
   const values = (fields) => Object.fromEntries(fields.map((field) => [field.name, field.value()]));
 
-  let dialogLook = 'v3';
-
   // A modal dialog with a form. When `onSubmit` throws, its message is shown in the dialog, which stays open. Resolves
-  // with what onSubmit returned, or null if it was closed without submitting.
+  // with what onSubmit returned, or null if it was closed without submitting. It can't be called off while onSubmit runs.
   function openDialog({ title, intro, body = [], fields = [], submitLabel, submitKind = 'primary', cancelLabel = 'Cancel', onSubmit }) {
     return new Promise((resolve) => {
       const titleId = nextId('dialog');
@@ -368,26 +368,40 @@
         error,
         element('div', { class: 'srx-dialog-actions' }, cancel, submit)
       );
-      const dialog = element('dialog', { class: 'srx-dialog', 'data-ui': dialogLook, 'aria-labelledby': titleId }, form);
+      const dialog = element('dialog', { class: 'srx-dialog', 'aria-labelledby': titleId }, form);
       let result = null;
+      let saving = null;
 
-      cancel.addEventListener('click', () => dialog.close());
-      form.addEventListener('submit', async (event) => {
-        event.preventDefault();
-        if (!onSubmit) return dialog.close();
+      async function save() {
         error.hidden = true;
         submit.disabled = true;
+        cancel.disabled = true;
         try {
           result = (await onSubmit(values(fields))) ?? true;
-          dialog.close();
         } catch (err) {
           error.textContent = err.message;
           error.hidden = false;
-        } finally {
-          submit.disabled = false;
+          if (!dialog.open) toast(err.message, 'error');
         }
+        submit.disabled = false;
+        cancel.disabled = false;
+        saving = null;
+        if (result) dialog.close();
+        else if (dialog.open && !form.contains(document.activeElement)) submit.focus();
+      }
+
+      cancel.addEventListener('click', () => dialog.close());
+      form.addEventListener('submit', (event) => {
+        event.preventDefault();
+        if (!onSubmit) dialog.close();
+        else saving ??= save();
       });
-      dialog.addEventListener('close', () => {
+      dialog.addEventListener('cancel', (event) => {
+        if (saving) event.preventDefault();
+      });
+      dialog.addEventListener('close', async () => {
+        // Pressing Esc twice closes it whatever it's doing, but what it's saving still goes through
+        await saving;
         dialog.remove();
         resolve(result);
       });
@@ -533,10 +547,9 @@
     }
     view?.scope.dispose();
     const scope = createScope();
-    dialogLook = 'v3';
     if (next.admin) {
       view = { kind: 'admin', scope };
-      showAdmin(scope);
+      showAdmin(scope, next);
     } else if (!state.me.user && state.me.primary) {
       // Logged in with Discord, without a Roblox account linked to it
       view = { kind: 'link', scope };
@@ -554,7 +567,7 @@
     }
   }
 
-  const shell = (...children) => element('div', { class: 'srx-shell', 'data-ui': 'v3' }, ...children);
+  const shell = (...children) => element('div', { class: 'srx-shell' }, ...children);
 
   function errorCard(err, retry) {
     return element(
@@ -590,6 +603,39 @@
     );
   }
 
+  // For the owner and staff of an experience the website owner turned the panel off for
+  function showTurnedOff({ experience, owner }) {
+    const { universeId } = experience;
+    const name = experience.name || `Experience ${universeId}`;
+    setTitle(`Turned off · ${name}`);
+    const disconnect = button('Disconnect this experience', { kind: 'danger', iconName: 'trash' });
+    disconnect.addEventListener('click', () => disconnectExperience(universeId, name, { turnedOff: true }));
+    show(
+      notice(
+        'ban',
+        `The web panel is turned off for ${name}`,
+        "The owner of this website turned the SRX Web Panel off for this experience, so it can't be managed from here. The SRX Admin System keeps working in the game itself. If you think this is a mistake, contact the owner of this website.",
+        appLink('/srx', { class: 'srx-button srx-button-primary' }, icon('back', 16), 'Your experiences'),
+        owner ? disconnect : null
+      )
+    );
+  }
+
+  // Asks first. With the panel turned off for the experience, it can't be connected again until it's turned back on.
+  async function disconnectExperience(universeId, name, { turnedOff = false } = {}) {
+    const after = turnedOff ? "but you can't connect it again while the web panel is turned off for it." : 'and you can connect it again later.';
+    const result = await openDialog({
+      title: `Disconnect ${name}?`,
+      intro: `Its connection key stops working, and its staff list, waiting actions and any saved Open Cloud key are deleted. Its moderation records are kept, ${after}`,
+      submitLabel: 'Disconnect',
+      submitKind: 'danger',
+      onSubmit: () => api(`/experiences/${universeId}`, { method: 'DELETE' }),
+    });
+    if (!result) return;
+    toast(`${name} was disconnected.`);
+    navigate('/srx');
+  }
+
   const currentPage = () => `${location.pathname}${location.search}`;
 
   const loginLink = (next) =>
@@ -604,7 +650,7 @@
     const points = [
       'Owners connect an experience once, with a key for its SRX settings.',
       'Staff get in with the rank they have in-game.',
-      'The panel looks like the in-game one you picked, with your theme behind it.',
+      'The panel looks like the in-game one, with your theme behind it.',
     ];
     show(
       shell(
@@ -715,10 +761,14 @@
     );
   }
 
+  function onlineText({ servers, players }) {
+    return servers ? `${plural(servers, 'server')} · ${plural(players, 'player')}` : 'No servers running';
+  }
+
+  // How many servers and players an experience has, with a green dot when it has any
+  const onlineLine = (online) => [element('span', { class: `srx-dot${online.servers ? ' srx-dot-on' : ''}`, 'aria-hidden': 'true' }), onlineText(online)];
+
   function experienceCard(experience) {
-    const online = experience.online.servers
-      ? `${plural(experience.online.servers, 'server')} · ${plural(experience.online.players, 'player')}`
-      : 'No servers running';
     return element(
       'li',
       {},
@@ -734,15 +784,23 @@
             'p',
             { class: 'srx-experience-meta' },
             badge(experience.role === 'owner' ? 'Owner' : 'Staff', experience.role === 'owner' ? 'accent' : 'muted'),
-            rankChip(experience.rankName, experience.rankColour)
+            rankChip(experience.rankName, experience.rankColour),
+            experience.turnedOff ? badge('Turned off', 'danger') : null
           ),
-          element('p', { class: 'srx-muted srx-small' }, element('span', { class: `srx-dot${experience.online.servers ? ' srx-dot-on' : ''}`, 'aria-hidden': 'true' }), online)
+          element('p', { class: 'srx-muted srx-small' }, experience.turnedOff ? 'By the owner of this website' : onlineLine(experience.online))
         )
       )
     );
   }
 
   function connectableCard(game) {
+    const creator = game.creator?.type === 'Group' ? `Group: ${game.creator.name}` : 'Your experience';
+    const about = element('div', { class: 'srx-experience-text' }, element('h3', { text: game.name }), element('p', { class: 'srx-muted srx-small', text: creator }));
+    const picture = avatar(game.iconUrl, game.name, 'srx-experience-icon');
+    if (game.turnedOff) {
+      about.append(element('p', { class: 'srx-small' }, badge('Turned off', 'danger'), " It can't be connected: the owner of this website turned the web panel off for it."));
+      return element('li', { class: 'srx-experience srx-experience-static' }, picture, about);
+    }
     const connect = button('Connect', { kind: 'primary', small: true, iconName: 'plus', 'aria-label': `Connect ${game.name}` });
     connect.addEventListener('click', async () => {
       connect.disabled = true;
@@ -755,21 +813,16 @@
         connect.disabled = false;
       }
     });
-    const creator = game.creator?.type === 'Group' ? `Group: ${game.creator.name}` : 'Your experience';
-    return element(
-      'li',
-      { class: 'srx-experience srx-experience-static' },
-      avatar(game.iconUrl, game.name, 'srx-experience-icon'),
-      element('div', { class: 'srx-experience-text' }, element('h3', { text: game.name }), element('p', { class: 'srx-muted srx-small', text: creator })),
-      connect
-    );
+    return element('li', { class: 'srx-experience srx-experience-static' }, picture, about, connect);
   }
 
   async function showPicker(scope) {
     setTitle('Your experiences');
     const body = element('div', { class: 'srx-page-body' }, loading('Loading your experiences…'));
-    const adminLink = state.me.siteOwner ? appLink('/srx/admin', { class: 'srx-button srx-button-small' }, icon('logs', 16), 'Logs') : null;
-    show(shell(pageHeader('Your experiences', 'Pick an experience to moderate, or connect one you own.', adminLink), body));
+    const adminLinks = state.me.siteOwner
+      ? ADMIN_PAGES.map((page) => appLink(page.href, { class: 'srx-button srx-button-small' }, icon(page.iconName, 16), page.label))
+      : [];
+    show(shell(pageHeader('Your experiences', 'Pick an experience to moderate, or connect one you own.', ...adminLinks), body));
 
     let data;
     try {
@@ -798,6 +851,229 @@
           : card(muted("There's nothing else you can connect right now."))
       )
     );
+  }
+
+  // ---------- the website owner's pages (/srx/admin) ----------
+
+  const ADMIN_PAGES = [
+    { id: 'logs', label: 'Logs', iconName: 'logs', href: '/srx/admin', show: showIncidents },
+    { id: 'access', label: 'Web access', iconName: 'shield', href: '/srx/admin?tab=access', show: showWebAccess },
+  ];
+
+  function showAdmin(scope, next) {
+    const page = ADMIN_PAGES.find((item) => item.id === next.tab) ?? ADMIN_PAGES[0];
+    setTitle(page.label);
+    if (state.me.siteOwner) return page.show(scope, page);
+    show(
+      notice(
+        'shield',
+        'No access',
+        'This page is only for the owner of this website.',
+        appLink('/srx', { class: 'srx-button' }, icon('back', 16), 'SRX Web Panel'),
+        !state.me.primary && state.me.robloxLoginAvailable ? loginLink(currentPage()) : null
+      )
+    );
+  }
+
+  // One of the website owner's pages, with links to the others above its contents
+  function adminShell(page, subtitle, ...contents) {
+    const links = ADMIN_PAGES.map((item) =>
+      appLink(item.href, { class: 'srx-button srx-button-small', 'aria-current': item === page ? 'page' : null }, icon(item.iconName, 16), item.label)
+    );
+    return shell(
+      pageHeader(page.label, subtitle, appLink('/srx', { class: 'srx-button srx-button-small' }, icon('back', 16), 'Experiences')),
+      element('div', { class: 'srx-page-body' }, element('nav', { class: 'srx-page-nav', 'aria-label': "The website owner's pages" }, links), ...contents)
+    );
+  }
+
+  // A list to pick from, with its label. `options` are values, or [value, text].
+  function selectField(id, label, allLabel, options) {
+    const input = element(
+      'select',
+      { id, class: 'srx-input srx-select' },
+      element('option', { value: '', text: allLabel }),
+      options.map((option) => {
+        const [value, text] = [].concat(option);
+        return element('option', { value, text: text ?? value });
+      })
+    );
+    return { input, node: element('div', { class: 'srx-field' }, element('label', { for: id, class: 'srx-label', text: label }), input) };
+  }
+
+  // Every connected experience, with a switch for whether it can use the web panel. The website owner can't open or
+  // moderate them from here.
+  function showWebAccess(scope, page) {
+    const search = textField('q', 'Search', { type: 'search', placeholder: 'Name, owner or universe ID', extra: { maxlength: 100, spellcheck: 'false' } });
+    const access = selectField('srx-filter-access', 'Web access', 'On or off', [
+      ['on', 'On'],
+      ['off', 'Off'],
+    ]);
+    const summary = element('p', { class: 'srx-muted', role: 'status' });
+    const list = element('ul', { class: 'srx-list' });
+    const status = element('div', { class: 'srx-table-status' });
+    const more = button('Load more', { small: true, hidden: true });
+    let cursor = null;
+    let generation = 0;
+
+    function drawCounts({ connected, turnedOff }) {
+      summary.textContent = `${plural(connected, 'connected experience')}, ${turnedOff ? numbers.format(turnedOff) : 'none'} turned off.`;
+    }
+
+    function creatorLink(creator) {
+      if (!creator?.id) return '—';
+      if (creator.type !== 'Group') return robloxProfile(creator.id, creator.name || String(creator.id));
+      const href = `https://www.roblox.com/communities/${encodeURIComponent(creator.id)}`;
+      return element('a', { class: 'srx-external', href, target: '_blank', rel: 'noopener noreferrer' }, creator.name || String(creator.id), icon('external', 14));
+    }
+
+    // An experience, drawn again in place when its switch is used, so it's easy to undo
+    function accessRow(item) {
+      const row = element('li', { class: 'srx-access' });
+      drawRow(row, item);
+      return row;
+    }
+
+    function drawRow(row, item) {
+      const { universeId, connected, turnedOff } = item;
+      const name = item.name || `Experience ${universeId}`;
+      const title = item.rootPlaceId
+        ? element('a', { class: 'srx-external', href: `https://www.roblox.com/games/${encodeURIComponent(item.rootPlaceId)}`, target: '_blank', rel: 'noopener noreferrer' }, name, icon('external', 14))
+        : name;
+      const toggle = element(
+        'button',
+        { type: 'button', role: 'switch', class: 'srx-switch', 'aria-checked': String(!turnedOff), 'aria-label': `Web access for ${name}` },
+        element('span', { text: turnedOff ? 'Off' : 'On' }),
+        element('span', { class: 'srx-switch-track', 'aria-hidden': 'true' })
+      );
+      toggle.addEventListener('click', () => changeAccess(row, item, name, toggle));
+      fill(
+        row,
+        avatar(item.iconUrl, name, 'srx-experience-icon'),
+        element(
+          'div',
+          { class: 'srx-access-main' },
+          element('h2', {}, title),
+          element(
+            'p',
+            { class: 'srx-access-facts' },
+            element('span', {}, item.creator?.type === 'Group' ? 'Group: ' : 'Owner: ', creatorLink(item.creator)),
+            element('span', {}, 'Universe ID: ', element('span', { class: 'srx-mono', text: String(universeId) }))
+          ),
+          connected
+            ? element(
+                'p',
+                { class: 'srx-access-facts srx-muted srx-small' },
+                element('span', {}, `Connected by ${item.connectedBy ? `@${item.connectedBy}` : 'its owner'} `, when(item.connectedAt)),
+                element('span', {}, 'Last heartbeat: ', item.lastHeartbeatAt ? when(item.lastHeartbeatAt) : 'never'),
+                item.version ? element('span', { text: `SRX ${item.version}` }) : null
+              )
+            : element('p', { class: 'srx-muted srx-small', text: 'Disconnected by its owner. It can be connected again once this is on.' }),
+          turnedOff
+            ? element('p', { class: 'srx-small' }, badge('Turned off', 'danger'), ' ', when(turnedOff.at), turnedOff.by ? ` by @${turnedOff.by}` : null)
+            : element('p', { class: 'srx-small' }, onlineLine(item.online))
+        ),
+        toggle
+      );
+    }
+
+    // Turning the panel off asks first, as it affects someone else's game. Turning it back on doesn't.
+    async function changeAccess(row, item, name, toggle) {
+      const save = (webAccess) => api(`/admin/experiences/${item.universeId}`, { method: 'PUT', body: { webAccess } });
+      let result = null;
+      if (item.turnedOff) {
+        toggle.disabled = true;
+        try {
+          result = await save(true);
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+        toggle.disabled = false;
+        // Disabling it took the focus away
+        if (document.activeElement === document.body) toggle.focus();
+      } else {
+        result = await openDialog({
+          title: `Turn the web panel off for ${name}?`,
+          intro:
+            "Its owner and staff won't be able to open it on the web panel, and its game servers stop sending to it and running actions from it. Nothing is deleted, and SRX keeps working in the game itself. You can turn it back on at any time.",
+          submitLabel: 'Turn off',
+          submitKind: 'danger',
+          onSubmit: () => save(false),
+        });
+      }
+      if (!result) return;
+      toast(item.turnedOff ? `${name} can use the web panel again. Servers already running reconnect within 10 minutes.` : `The web panel is turned off for ${name}.`);
+      if (!scope.alive) return;
+      drawCounts(result.counts);
+      if (result.experience) {
+        drawRow(row, { ...result.experience, iconUrl: item.iconUrl });
+        row.querySelector('.srx-switch').focus();
+      } else {
+        // It was disconnected, so there's nothing left to list
+        row.remove();
+        search.input.focus();
+      }
+    }
+
+    async function load(reset) {
+      if (reset) {
+        generation += 1;
+        cursor = null;
+        list.replaceChildren();
+      }
+      const mine = generation;
+      const filters = Object.entries({ access: access.input.value, q: search.value() }).filter(([, value]) => value);
+      more.disabled = true;
+      fill(status, loading('Loading the experiences…'));
+      try {
+        const params = new URLSearchParams({ limit: '50', ...Object.fromEntries(filters), ...(cursor ? { before: cursor } : {}) });
+        const data = await api(`/admin/experiences?${params}`);
+        if (!scope.alive || mine !== generation) return;
+        list.append(...data.experiences.map(accessRow));
+        cursor = data.nextCursor;
+        more.hidden = !cursor;
+        drawCounts(data.counts);
+        const empty = filters.length ? 'No experiences match these filters.' : 'No experiences are connected yet.';
+        fill(status, list.children.length ? null : muted(empty));
+      } catch (err) {
+        if (scope.alive && mine === generation) fill(status, alertBox(err.message, 'error'));
+      }
+      more.disabled = false;
+    }
+
+    let typing = null;
+    search.input.addEventListener('input', () => {
+      clearTimeout(typing);
+      typing = setTimeout(() => {
+        if (scope.alive) load(true);
+      }, 400);
+    });
+    scope.onDispose(() => clearTimeout(typing));
+    access.input.addEventListener('change', () => load(true));
+    more.addEventListener('click', () => load(false));
+    const form = element(
+      'form',
+      { class: 'srx-filters', role: 'search', 'aria-label': 'Filters' },
+      search.node,
+      access.node,
+      element('div', { class: 'srx-filters-actions' }, button('Refresh', { iconName: 'refresh', small: true, onClick: () => load(true) }))
+    );
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      clearTimeout(typing);
+      load(true);
+    });
+    show(
+      adminShell(
+        page,
+        "Every experience connected to this web panel. Turn it off for the ones that aren't allowed to use it.",
+        form,
+        summary,
+        list,
+        status,
+        more
+      )
+    );
+    load(true);
   }
 
   const SOURCE_KINDS = { web: 'accent', 'web-login': 'accent', 'game-api': 'warning', 'game-auth': 'danger', 'game-remote': 'danger' };
@@ -834,32 +1110,10 @@
     );
   }
 
-  // The website owner's logs of every rate-limit incident and the remote spam games reported, with filters
-  function showAdmin(scope) {
-    setTitle('Logs');
-    if (!state.me.siteOwner) {
-      show(
-        notice(
-          'shield',
-          'No access',
-          'These logs are only for the owner of this website.',
-          appLink('/srx', { class: 'srx-button' }, icon('back', 16), 'SRX Web Panel'),
-          !state.me.primary && state.me.robloxLoginAvailable ? loginLink('/srx/admin') : null
-        )
-      );
-      return;
-    }
-
-    const select = (id, allLabel, options) =>
-      element(
-        'select',
-        { id, class: 'srx-input srx-select' },
-        element('option', { value: '', text: allLabel }),
-        options.map((option) => element('option', { value: option, text: option }))
-      );
-    const filterField = (id, label, control) => element('div', { class: 'srx-field' }, element('label', { for: id, class: 'srx-label', text: label }), control);
-    const source = select('srx-filter-source', 'All sources', INCIDENT_SOURCES);
-    const limiter = select('srx-filter-limiter', 'All limiters', LIMITER_NAMES);
+  // Every rate-limit incident and the remote spam games reported, with filters
+  function showIncidents(scope, page) {
+    const source = selectField('srx-filter-source', 'Source', 'All sources', INCIDENT_SOURCES);
+    const limiter = selectField('srx-filter-limiter', 'Limiter', 'All limiters', LIMITER_NAMES);
     const user = textField('user', 'Player', {
       placeholder: 'Username or user ID',
       extra: { pattern: '[A-Za-z0-9_]{3,20}|[0-9]{1,20}', title: 'A Roblox username or user ID', spellcheck: 'false' },
@@ -886,8 +1140,8 @@
     };
     const filters = () => {
       const values = {
-        source: source.value,
-        limiter: limiter.value,
+        source: source.input.value,
+        limiter: limiter.input.value,
         user: user.value(),
         experience: experience.value(),
         since: pickedDate(since),
@@ -936,18 +1190,16 @@
       });
     }
     scope.onDispose(() => clearTimeout(typing));
-    for (const control of [source, limiter, since.input, until.input]) control.addEventListener('change', () => load(true));
+    for (const field of [source, limiter, since, until]) field.input.addEventListener('change', () => load(true));
     clear.addEventListener('click', () => {
-      for (const control of [source, limiter, ...[...texts, since, until].map((field) => field.input)]) control.value = '';
+      for (const field of [source, limiter, ...texts, since, until]) field.input.value = '';
       load(true);
     });
     more.addEventListener('click', () => load(false));
     const form = element(
       'form',
       { class: 'srx-filters', role: 'search', 'aria-label': 'Filters' },
-      filterField('srx-filter-source', 'Source', source),
-      filterField('srx-filter-limiter', 'Limiter', limiter),
-      [user, experience, since, until, search].map((field) => field.node),
+      [source, limiter, user, experience, since, until, search].map((field) => field.node),
       element('div', { class: 'srx-filters-actions' }, button('Refresh', { iconName: 'refresh', small: true, onClick: () => load(true) }), clear)
     );
     form.addEventListener('submit', (event) => {
@@ -956,30 +1208,23 @@
       else form.reportValidity();
     });
     show(
-      shell(
-        pageHeader(
-          'Logs',
-          'Requests that went over the SRX rate limits, and remote spam reported by games. Entries are deleted 90 days after their last hit.',
-          appLink('/srx', { class: 'srx-button srx-button-small' }, icon('back', 16), 'Experiences')
-        ),
+      adminShell(
+        page,
+        'Requests that went over the SRX rate limits, and remote spam reported by games. Entries are deleted 90 days after their last hit.',
+        form,
         element(
           'div',
-          { class: 'srx-page-body' },
-          form,
+          { class: 'srx-table-wrap' },
           element(
-            'div',
-            { class: 'srx-table-wrap' },
-            element(
-              'table',
-              { class: 'srx-table' },
-              element('caption', { class: 'srx-visually-hidden', text: 'Rate-limit incidents and remote spam, newest first' }),
-              element('thead', {}, element('tr', {}, INCIDENT_HEADINGS.map((heading) => element('th', { scope: 'col', text: heading })))),
-              rows
-            )
-          ),
-          status,
-          more
-        )
+            'table',
+            { class: 'srx-table' },
+            element('caption', { class: 'srx-visually-hidden', text: 'Rate-limit incidents and remote spam, newest first' }),
+            element('thead', {}, element('tr', {}, INCIDENT_HEADINGS.map((heading) => element('th', { scope: 'col', text: heading })))),
+            rows
+          )
+        ),
+        status,
+        more
       )
     );
     load(true);
@@ -1006,6 +1251,7 @@
     } catch (err) {
       if (!scope.alive) return;
       if (err.status === 404) showMissing();
+      else if (err.code === 'turned_off') showTurnedOff(err.data);
       else show(shell(errorCard(err, render)));
       return;
     }
@@ -1085,7 +1331,7 @@
               element('td', { class: 'srx-mono', title: server.jobId, text: shortJob(server.jobId) }),
               element('td', { class: 'srx-number', text: `${server.playerCount}/${server.maxPlayers || '?'}` }),
               element('td', { text: uptimeText(server.uptime) }),
-              element('td', { text: [server.version, server.panelVersion].filter(Boolean).join(' · ') || '—' }),
+              element('td', { text: server.version || '—' }),
               element('td', { text: server.privateServer ? 'Private' : 'Public' }),
               element('td', {}, when(server.lastSeen))
             )
@@ -1095,27 +1341,9 @@
     );
   }
 
-  function experienceInfo(experience) {
-    const creator = experience.creator ? `${experience.creator.type === 'Group' ? 'Group' : 'User'}: ${experience.creator.name}` : '—';
-    return element(
-      'div',
-      { class: 'srx-card srx-experience-info' },
-      element('h2', { class: 'srx-section-title', text: 'Experience' }),
-      element(
-        'div',
-        { class: 'srx-experience-info-head' },
-        avatar(experience.iconUrl, experience.name, 'srx-experience-icon'),
-        element('strong', { text: experience.name })
-      ),
-      element('dl', { class: 'srx-facts srx-facts-stacked' }, fact('Owner', creator), fact('Universe ID', String(experience.universeId)), fact('SRX version', experience.version || '—'))
-    );
-  }
-
-  // Builds the panel for an experience, in the look of the in-game panel the player picked. Returns { root, showTab }.
+  // Builds the panel for an experience. Returns { root, showTab }.
   function buildPanel(scope, initial) {
     let data = initial;
-    const look = data.theme.uiVersion === 'v2' ? 'v2' : 'v3';
-    dialogLook = look;
     const universeId = String(data.experience.universeId);
     const tabs = TABS.filter((tab) => !tab.ownerOnly || data.me.permissions.manageConnection);
     const listeners = new Set();
@@ -1133,9 +1361,6 @@
     const chip = element('span', { class: 'srx-chip' });
     const clockNode = element('time', { class: 'srx-clock' });
     const backLink = appLink('/srx', { class: 'srx-back' }, icon('back', 16), 'All experiences');
-    const serverInfo = element('div', { class: 'srx-card srx-server-info' });
-    const staffBox = element('div', { class: 'srx-card srx-staff-box' });
-    const infoBox = element('div');
     const brandName = element('strong');
     const user = state.me.user;
     const userBox = element(
@@ -1151,21 +1376,6 @@
       const summary = servers ? `${plural(servers, 'server')} · ${plural(experience.playerCount, 'player')}` : 'No servers running';
       fill(chip, element('span', { class: `srx-dot${servers ? ' srx-dot-on' : ''}`, 'aria-hidden': 'true' }), summary);
       brandName.textContent = experience.name;
-      // The side columns are only in the V2 look
-      if (look !== 'v2') return;
-      fill(
-        serverInfo,
-        element('h2', { class: 'srx-section-title', text: 'Servers' }),
-        element(
-          'dl',
-          { class: 'srx-facts srx-facts-stacked' },
-          fact('Online', summary),
-          fact('Last heartbeat', experience.lastHeartbeatAt ? when(experience.lastHeartbeatAt) : 'Never'),
-          fact('Local time', clockNode)
-        )
-      );
-      fill(staffBox, element('h2', { class: 'srx-section-title', text: 'Staff online' }), staffList(experience.staffOnline));
-      fill(infoBox, experienceInfo(experience));
     }
 
     function tick() {
@@ -1183,45 +1393,40 @@
         updateChrome();
         for (const listener of listeners) listener(data);
       } catch (err) {
-        if (err.status === 404 && scope.alive) {
+        if (!scope.alive) return;
+        if (err.status === 404) {
           toast("You can't use the panel for this experience any more.", 'error');
           navigate('/srx', { replace: true });
+        } else if (err.code === 'turned_off') {
+          // Turned off while it was open: opened again, which says so
+          view.panel = null;
+          render();
         }
       }
     }
 
-    const root = element('section', { class: 'srx-panel', 'data-ui': look, 'aria-labelledby': 'srx-panel-title' }, background);
-    if (look === 'v2') {
-      root.append(
+    const root = element(
+      'section',
+      { class: 'srx-panel', 'aria-labelledby': 'srx-panel-title' },
+      background,
+      element(
+        'div',
+        { class: 'srx-frame' },
         element(
-          'div',
-          { class: 'srx-frame' },
-          element('aside', { class: 'srx-left', 'aria-label': 'You and the panel sections' }, userBox, nav, serverInfo, backLink),
-          element('div', { class: 'srx-center' }, element('header', { class: 'srx-center-head' }, title), content),
-          element('aside', { class: 'srx-right', 'aria-label': 'Experience' }, staffBox, infoBox)
-        )
-      );
-    } else {
-      root.append(
-        element(
-          'div',
-          { class: 'srx-frame' },
+          'aside',
+          { class: 'srx-rail' },
           element(
-            'aside',
-            { class: 'srx-rail' },
-            element(
-              'div',
-              { class: 'srx-rail-brand' },
-              avatar(data.experience.iconUrl, data.experience.name, 'srx-rail-icon'),
-              element('div', {}, brandName, element('span', { class: 'srx-muted srx-small', text: 'SRX Web Panel' }))
-            ),
-            nav,
-            element('div', { class: 'srx-rail-foot' }, userBox, backLink)
+            'div',
+            { class: 'srx-rail-brand' },
+            avatar(data.experience.iconUrl, data.experience.name, 'srx-rail-icon'),
+            element('div', {}, brandName, element('span', { class: 'srx-muted srx-small', text: 'SRX Web Panel' }))
           ),
-          element('div', { class: 'srx-body' }, element('header', { class: 'srx-topbar' }, title, chip, clockNode), content)
-        )
-      );
-    }
+          nav,
+          element('div', { class: 'srx-rail-foot' }, userBox, backLink)
+        ),
+        element('div', { class: 'srx-body' }, element('header', { class: 'srx-topbar' }, title, chip, clockNode), content)
+      )
+    );
     updateChrome();
     tick();
     scope.every(10_000, tick);
@@ -1231,7 +1436,6 @@
 
     const panel = {
       root,
-      look,
       universeId,
       get data() {
         return data;
@@ -1482,7 +1686,7 @@
   function renderOverview({ panel, content }) {
     const stats = element('div', { class: 'srx-stats' });
     const servers = element('div');
-    const staff = panel.look === 'v3' ? element('div', { class: 'srx-card' }) : null;
+    const staff = element('div', { class: 'srx-card' });
     const update = ({ experience }) => {
       fill(
         stats,
@@ -1492,7 +1696,7 @@
         stat('clock', 'Last heartbeat', experience.lastHeartbeatAt ? shortAgo(experience.lastHeartbeatAt) : 'Never')
       );
       fill(servers, experience.servers.length ? serversTable(experience.servers) : card(muted('No game servers are running right now.')));
-      if (staff) fill(staff, staffList(experience.staffOnline));
+      fill(staff, staffList(experience.staffOnline));
     };
     update(panel.data);
     panel.onData(update);
@@ -1503,7 +1707,7 @@
       experience.lastHeartbeatAt ? null : setupNotice(panel),
       stats,
       section('Game servers', servers),
-      staff ? section('Staff online', staff) : null,
+      section('Staff online', staff),
       me.permissions.announce ? section('Announcement', announceForm(panel)) : null,
       section('Your access', accessCard(panel.data))
     );
@@ -1748,7 +1952,7 @@
     if (!data.infractions.length) return [card(muted('No infractions.')), note];
     const canDelete = panel.data.me.permissions.manageInfractions;
     const items = data.infractions.map((item) => {
-      const by = item.staffName ? `@${item.staffName}` : item.staffId ? `#${item.staffId}` : 'unknown';
+      const by = item.staffName ? `@${item.staffName}` : item.staffId ? `#${item.staffId}` : 'SRX (automatic)';
       const duration = item.duration && item.duration !== 'Not Applicable' ? `${item.duration} · ` : '';
       return element(
         'li',
@@ -1974,6 +2178,7 @@
   // The categories of the Logs tab, in the order of its filter. System and Spam are only for the experience's owner.
   const LOG_CATEGORIES = [
     { id: 'moderation', label: 'Moderation', kind: 'accent' },
+    { id: 'security', label: 'Security', kind: 'danger' },
     { id: 'helptickets', label: 'Help tickets', kind: 'caution' },
     { id: 'joins', label: 'Joins', kind: 'success' },
     { id: 'chat', label: 'Chat', kind: 'muted' },
@@ -1990,6 +2195,7 @@
     'infraction-deleted': 'Infraction deleted',
     'auto-kick': 'Automatic kick',
     'web-action': 'Web panel',
+    'anti-exploit': 'Anti-exploit',
     ticket: 'Report',
     request: 'Help request',
     'request-handled': 'Request handled',
@@ -2184,7 +2390,7 @@
         element('p', { class: 'srx-log-empty-title', text: 'No log entries yet' }),
         muted(`Entries show up here once ${owner ? 'your' : 'the'} game runs SRX v3 with WebSettings.Enabled turned on.`),
         muted(
-          `WebSettings.Logs in SRXAdminSettings turns each category on or off: SRX's own messages, moderation, help tickets, joins and leaves, and chat. All five are on by default.${owner ? '' : " SRX's own messages are only shown to the experience's owner."}`
+          `WebSettings.Logs in SRXAdminSettings turns each category on or off: SRX's own messages, moderation, players caught by the anti-exploit, help tickets, joins and leaves, and chat. All of them are on by default.${owner ? '' : " SRX's own messages are only shown to the experience's owner."}`
         ),
         muted(retentionText())
       );
@@ -2489,35 +2695,15 @@
     return card(status, permissionList, form);
   }
 
-  function lookCard(panel) {
-    const { theme } = panel.data;
-    const sources = {
-      player: 'your in-game theme',
-      experience: "the experience's default theme",
-      none: 'no theme',
-    };
-    return card(
-      muted(
-        `This panel has the ${panel.look.toUpperCase()} look, like the in-game panel ${theme.source === 'player' ? 'you picked' : 'of this experience'}, with ${sources[theme.source] ?? 'no theme'} behind it. Change them in-game and they change here too.`
-      )
-    );
+  function themeCard(panel) {
+    const sources = { player: 'your in-game theme', experience: "the experience's default theme" };
+    return card(muted(`The panel has ${sources[panel.data.theme.source] ?? 'no theme'} behind it. Change your theme in-game and it changes here too.`));
   }
 
   function disconnectCard(panel) {
     const { name } = panel.data.experience;
     const disconnect = button('Disconnect this experience', { kind: 'danger', iconName: 'trash' });
-    disconnect.addEventListener('click', async () => {
-      const result = await openDialog({
-        title: `Disconnect ${name}?`,
-        intro: 'Its connection key stops working, and its staff list and waiting actions are deleted. Its moderation records are kept, and you can connect it again later.',
-        submitLabel: 'Disconnect',
-        submitKind: 'danger',
-        onSubmit: () => api(`/experiences/${panel.universeId}`, { method: 'DELETE' }),
-      });
-      if (!result) return;
-      toast(`${name} was disconnected.`);
-      navigate('/srx');
-    });
+    disconnect.addEventListener('click', () => disconnectExperience(panel.universeId, name));
     return card(muted("Disconnect the experience if you don't want to use the SRX Web Panel with it any more."), element('div', { class: 'srx-actions' }, disconnect));
   }
 
@@ -2527,7 +2713,7 @@
         content,
         section('Connection', connectionCard(panel)),
         section('Roblox Open Cloud', openCloudCard(panel, draw)),
-        section('Panel look', lookCard(panel)),
+        section('Theme', themeCard(panel)),
         section('Disconnect', disconnectCard(panel))
       );
     draw();

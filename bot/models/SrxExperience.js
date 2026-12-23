@@ -10,7 +10,6 @@ const serverSchema = new mongoose.Schema(
     maxPlayers: Number,
     uptime: Number,
     version: String,
-    panelVersion: String,
     // Roblox user IDs of the players in the server
     players: [Number],
     // Hash of the SRX settings the server runs

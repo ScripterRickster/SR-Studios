@@ -3,7 +3,7 @@ const SrxInfraction = require('../../models/SrxInfraction');
 const SrxAction = require('../../models/SrxAction');
 const { createCache } = require('./access');
 const { logActionResult } = require('./logs');
-const { isObject, list, bool, parseId, parseInteger, clip, colour, assetId, fraction, uiVersion, isInfractionId } = require('./validate');
+const { isObject, list, bool, parseId, parseInteger, clip, colour, assetId, fraction, isInfractionId } = require('./validate');
 
 const MINUTE = 60 * 1000;
 // A game server that hasn't sent a heartbeat for this long is taken off the list
@@ -152,7 +152,6 @@ function cleanConfig(config) {
       .filter(isObject)
       .map((theme) => ({ name: clip(theme.name, 50), ...cleanTheme(theme) })),
     defaultTheme: cleanTheme(config.defaultTheme),
-    defaultPanelVersion: uiVersion(config.defaultPanelVersion),
     datastoreName: clip(config.datastoreName, 50) || null,
     excludeAltsInBans: bool(config.excludeAltsInBans),
   };
@@ -211,7 +210,6 @@ function cleanStaffEntry(entry) {
     canUsePanel: bool(entry.canUsePanel),
     isStaff: bool(entry.isStaff),
     theme: cleanTheme(entry.theme),
-    uiVersion: uiVersion(entry.uiVersion),
   };
 }
 

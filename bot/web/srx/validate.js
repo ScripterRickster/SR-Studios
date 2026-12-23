@@ -96,9 +96,6 @@ function fraction(value, fallback = 0) {
   return typeof number === 'number' && Number.isFinite(number) ? Math.min(1, Math.max(0, number)) : fallback;
 }
 
-// The in-game panel version, as one of the two looks the website has
-const uiVersion = (value) => (value === 'v1' || value === 'v2' ? 'v2' : value === 'v3' ? 'v3' : null);
-
 module.exports = {
   RequestError,
   badRequest,
@@ -118,5 +115,4 @@ module.exports = {
   escapeRegExp,
   assetId,
   fraction,
-  uiVersion,
 };

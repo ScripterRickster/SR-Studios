@@ -8,7 +8,7 @@ const MINUTE = 60 * 1000;
 const DAY = 24 * 60 * MINUTE;
 // The categories games log, and how many entries of each an experience keeps. Past these, its oldest entries of the
 // category are deleted.
-const MAX_STORED = { system: 10_000, moderation: 50_000, helptickets: 10_000, joins: 50_000, chat: 100_000 };
+const MAX_STORED = { system: 10_000, moderation: 50_000, security: 10_000, helptickets: 10_000, joins: 50_000, chat: 100_000 };
 const CATEGORIES = Object.keys(MAX_STORED);
 // Players caught spamming SRX's remotes (SrxIncident), shown with the logs
 const INCIDENTS = 'incidents';
