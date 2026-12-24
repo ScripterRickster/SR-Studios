@@ -1601,6 +1601,8 @@
       params.appliedViaCloud ? 'Applied through Open Cloud' : null,
       ...(command ? commandDetails(panel, action) : []),
       completed && action.type === 'setRank' && Object.hasOwn(RANK_PLACES, action.result?.where) ? RANK_PLACES[action.result.where] : null,
+      // What players saw, when Roblox's filter changed what was typed
+      completed && typeof action.result?.shown === 'string' ? `Shown in-game as “${action.result.shown}”` : null,
       // What a game said a command did
       completed && command && typeof action.result === 'string' ? action.result : null,
     ].filter(Boolean);
@@ -1679,6 +1681,7 @@
       maxLength: LIMITS.message,
       required: true,
       placeholder: 'Shown to everyone in every server',
+      hint: "It goes through Roblox's text filter before anyone sees it.",
     });
     return actionForm(panel, 'announce', [message], 'Send announcement', { iconName: 'megaphone' });
   }
@@ -2707,11 +2710,27 @@
     return card(muted("Disconnect the experience if you don't want to use the SRX Web Panel with it any more."), element('div', { class: 'srx-actions' }, disconnect));
   }
 
+  // Who can use the panel for the experience, by the settings its game sent
+  function accessRanksCard(panel) {
+    const { configured, ranks } = panel.data.experience;
+    if (!configured) return card(muted('The ranks that can use the web panel show up here once your game has connected.'));
+    const allowed = ranks.filter((rank) => rank.canUsePanel).sort((a, b) => b.id - a.id);
+    return card(
+      element('p', {
+        class: 'srx-access-rank',
+        text: allowed.length ? "You can, as the experience's owner, and so can staff with these ranks:" : "Only you can, as the experience's owner.",
+      }),
+      allowed.length ? element('div', { class: 'srx-actions' }, allowed.map((rank) => rankChip(rank.name, rank.colour))) : null,
+      muted('To change this, edit SRXAdminSettings in your game: a rank needs CanUsePanel, and has to be at least MinRank in WebSettings (SRX 3.3.1 or newer).')
+    );
+  }
+
   function renderSettings({ panel, content }) {
     const draw = () =>
       fill(
         content,
         section('Connection', connectionCard(panel)),
+        section('Who can use the web panel', accessRanksCard(panel)),
         section('Roblox Open Cloud', openCloudCard(panel, draw)),
         section('Theme', themeCard(panel)),
         section('Disconnect', disconnectCard(panel))

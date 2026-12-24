@@ -166,9 +166,14 @@ async function commandArgs({ experience, rank }, command, value) {
   return { args, names, target };
 }
 
-// The experience's ranks and cross-server commands, for rank changes and the Commands tab
+// The experience's ranks and cross-server commands, for rank changes, the Commands tab and who can use the panel
 const ranksJson = (experience) =>
-  (Array.isArray(experience.config?.ranks) ? experience.config.ranks : []).map((rank) => ({ id: rank.id, name: rank.name, colour: rank.colour ?? null }));
+  (Array.isArray(experience.config?.ranks) ? experience.config.ranks : []).map((rank) => ({
+    id: rank.id,
+    name: rank.name,
+    colour: rank.colour ?? null,
+    canUsePanel: Boolean(rank.canUsePanel),
+  }));
 
 const crossServerCommandsJson = (experience) =>
   (Array.isArray(experience.config?.commands) ? experience.config.commands : [])
@@ -839,7 +844,7 @@ function createPanelRouter(limiters, { unconnected, keyHashes } = {}) {
     let shown = {};
 
     if (type === 'announce') {
-      params = { message: cleanText(body.message, 200, 'The announcement', { required: true }) };
+      params = { message: cleanText(body.message, 200, 'The announcement', { required: true, multiline: true }) };
     } else if (command) {
       const checked = await commandArgs(res.locals, command, body.args);
       target = checked.target;

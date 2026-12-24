@@ -5,10 +5,13 @@ const serverSchema = new mongoose.Schema(
   {
     jobId: String,
     placeId: Number,
+    // Sent by SRX 3.3.1 and later, except by reserved servers
+    placeVersion: Number,
     privateServer: Boolean,
     playerCount: Number,
     maxPlayers: Number,
     uptime: Number,
+    startedAt: Date,
     version: String,
     // Roblox user IDs of the players in the server
     players: [Number],
@@ -21,6 +24,8 @@ const serverSchema = new mongoose.Schema(
 
 // A config hash stored lately (see configWanted in web/srx/records.js)
 const configHashSchema = new mongoose.Schema({ hash: String, firstSeenAt: Date }, { _id: false });
+// The version a place is on, and the settings its servers run (see placeVersions in web/srx/records.js)
+const placeVersionSchema = new mongoose.Schema({ placeId: Number, version: Number, since: Date, configHashes: [String] }, { _id: false });
 
 // A Roblox experience (universe) connected to the SRX Web Panel by its owner
 const experienceSchema = new mongoose.Schema({
@@ -42,6 +47,8 @@ const experienceSchema = new mongoose.Schema({
   configHash: String,
   // When a different config was last stored. Staff records from before then aren't trusted for ranks.
   configUpdatedAt: Date,
+  // The version each place is on, so servers from before an update don't bring back the settings and ranks it changed
+  placeVersions: { type: [placeVersionSchema], default: undefined },
   // The last few config hashes stored, oldest first. Servers still running one of them don't get the stored config
   // replaced while other servers run it, so servers on different settings (during an update, or in places with their
   // own) don't swap it back and forth.

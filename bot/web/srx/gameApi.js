@@ -198,24 +198,32 @@ function createGameRouter(limiters, { unconnected = createCache(10_000), keyHash
     const closing = bool(info.closing);
     const configHash = clip(body.configHash, 128);
     const config = isObject(body.config) ? records.cleanConfig(body.config) : null;
+    const uptime = Math.round(Math.min(Math.max(Number(info.uptime) || 0, 0), 1e9));
     const server = {
       jobId,
       placeId: parseId(info.placeId) ?? req.srx.placeId,
+      placeVersion: parseInteger(info.placeVersion, 1, 1e9),
       privateServer: bool(info.privateServer),
       playerCount: parseInteger(info.playerCount, 0, 1000) ?? players.length,
       maxPlayers: parseInteger(info.maxPlayers, 0, 1000) ?? 0,
-      uptime: Math.round(Math.min(Math.max(Number(info.uptime) || 0, 0), 1e9)),
+      uptime,
+      // Kept from the first heartbeat, as games count their uptime a little slow
+      startedAt: experience.servers?.find((known) => known.jobId === jobId)?.startedAt ?? new Date(now.getTime() - uptime * 1000),
       version: clip(info.version, 32) || req.srx.version,
       players,
       configHash,
       lastSeen: now,
     };
     const otherServers = records.freshServers(experience, now.getTime()).filter((other) => other.jobId !== jobId);
+    const places = records.placeVersions(experience, server);
     // New settings replace the stored ones, but ones seen lately don't while other servers run the stored ones
-    const configWanted = records.configWanted(experience, configHash, otherServers);
+    const configWanted = records.configWanted(experience, places, server, otherServers);
+    const storedHash = configWanted && config ? configHash : experience.configHash;
+    const outdated = configHash !== storedHash && records.isOutdated(places, server);
 
     const set = { lastHeartbeatAt: now };
     if (server.version) set.version = server.version;
+    if (places.length && places !== experience.placeVersions) set.placeVersions = places;
     if (configWanted && config) {
       Object.assign(set, {
         config,
@@ -244,7 +252,7 @@ function createGameRouter(limiters, { unconnected = createCache(10_000), keyHash
     const staff = records.cleanStaffList(body.staff, MAX_STAFF);
     const upserts = staff.filter(records.isStaffEntry).length;
     const deferred = upserts && takeRows(req, upserts) ? upserts : 0;
-    const { full } = await records.saveStaff(universeId, deferred ? staff.filter((entry) => !records.isStaffEntry(entry)) : staff, [], now);
+    const { full } = await records.saveStaff(universeId, deferred ? staff.filter((entry) => !records.isStaffEntry(entry)) : staff, [], now, { outdated });
 
     const activeServers = otherServers.length + (closing ? 0 : 1);
     res.json({
@@ -262,12 +270,15 @@ function createGameRouter(limiters, { unconnected = createCache(10_000), keyHash
   });
 
   router.post('/staff', limit(limiters.gameWrite), json, requireObject, async (req, res) => {
-    const { universeId } = req.srx;
+    const { experience, universeId, jobId, placeId } = req.srx;
     const staff = records.cleanStaffList(req.body.staff, MAX_STAFF);
     const removed = [...new Set(list(req.body.removed, MAX_REMOVED).map(parseId).filter(Boolean))];
     const retryAfter = takeRows(req, staff.filter(records.isStaffEntry).length);
     if (retryAfter) return sendRateLimited(res, retryAfter);
-    const { full } = await records.saveStaff(universeId, staff, removed, new Date());
+    // A server that hasn't checked in (lately) could be an outdated one: its next heartbeat has all of its staff
+    const server = experience.servers?.find((known) => known.jobId === jobId) ?? { placeId, startedAt: new Date(0) };
+    const outdated = server.configHash !== experience.configHash && records.isOutdated(experience.placeVersions ?? [], server);
+    const { full } = await records.saveStaff(universeId, staff, removed, new Date(), { outdated });
     res.json({ ok: true, ...staffLimits(req, { staff: req.body.staff, removed: req.body.removed, full }) });
   });
 

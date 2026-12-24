@@ -22,8 +22,12 @@ const WEB_ACTIONS = [...LEGACY_ACTIONS, 'setRank', 'command'];
 // Parameters a cross-server command can have
 const MAX_PARAMS = 12;
 const USER_BIND = /^[A-Za-z0-9_]{1,20}$/;
-// Config hashes remembered for each experience (see configWanted)
+// Config hashes remembered for each experience (see configWanted), and for the version each of its places is on
 const MAX_CONFIG_HASHES = 5;
+// Places of an experience whose version is kept track of (see placeVersions)
+const MAX_PLACES = 200;
+// Around an update, servers on the old and the new version can start in either order
+const UPDATE_OVERLAP = 10 * MINUTE;
 // Rows an experience can have stored. Past these, rows it already has are still updated, but no new ones are added.
 const MAX_STORED = { infractions: 250_000, staff: 5000 };
 // Stored rows are counted at most every 10 minutes. In between, rows added are added to the count.
@@ -168,6 +172,40 @@ function configIndex(config) {
   };
 }
 
+// ---------- servers from before an update ----------
+
+// The version each place is on, as { placeId, version, since, configHashes } (when its first server started, and the
+// settings its servers run), now that `server` checked in. Servers keep the version they started with, so the one that
+// started last tells which version is published. Around an update they can start in either order, so then the higher
+// version counts.
+function placeVersions(experience, { placeId, placeVersion: version, startedAt, configHash }) {
+  const places = Array.isArray(experience.placeVersions) ? experience.placeVersions : [];
+  if (!version) return places;
+  const current = places.find((place) => place.placeId === placeId);
+  let since = startedAt;
+  let configHashes = [configHash];
+  if (current) {
+    const later = startedAt - current.since;
+    if (version === current.version) {
+      if (later >= 0 && current.configHashes.includes(configHash)) return places;
+      if (later >= 0) since = current.since;
+      configHashes = [...new Set([...current.configHashes, configHash])].slice(-MAX_CONFIG_HASHES);
+    } else if (later <= (version > current.version ? -UPDATE_OVERLAP : UPDATE_OVERLAP)) return places;
+  }
+  return [...places.filter((place) => place !== current), { placeId, version, since, configHashes }].slice(-MAX_PLACES);
+}
+
+// Whether a server runs settings that an update of its place replaced, by `places` from placeVersions. Servers that don't
+// say which version they run (reserved ones, and SRX before 3.3.1) are from before an update when they started before the
+// version their place is on.
+function isOutdated(places, { placeId, placeVersion, startedAt, configHash }) {
+  const current = places.find((place) => place.placeId === placeId);
+  if (!current || current.configHashes.includes(configHash)) return false;
+  return placeVersion ? placeVersion !== current.version : startedAt < current.since;
+}
+
+// ---------- which settings count ----------
+
 // The config hashes an experience has stored lately ({ hash, firstSeenAt }, oldest first), including the stored one
 function knownConfigHashes(experience) {
   const known = (Array.isArray(experience.configHashes) ? experience.configHashes : []).filter((item) => typeof item?.hash === 'string');
@@ -177,16 +215,27 @@ function knownConfigHashes(experience) {
   return known;
 }
 
-// Whether the settings a game server runs (by their hash) should replace the stored ones. Settings never seen before
-// always do. Ones seen lately only do once no other server (`others`: the ones that checked in lately) runs the stored
-// settings, like after going back to older settings. So while servers run different settings (during an update, or in
-// places with their own), the newest stay stored instead of swapping with every heartbeat.
-function configWanted(experience, hash, others) {
+// Whether the settings a game server runs should replace the stored ones. Settings never seen before always do. Ones seen
+// lately only do once no other server (`others`: the ones that checked in lately) runs the stored ones. So while servers
+// run different settings (like in places with their own), the newest stay stored instead of swapping with every heartbeat.
+// Outdated servers stand for the settings their place has now: they make way for those (and no others), keep them while
+// they're stored, and never bring back what the update replaced. That would give people back the access it took away. When
+// only outdated ones are left, they do take the place of settings that nothing runs any more, like a test's.
+function configWanted(experience, places, server, others) {
   if (!experience.config) return true;
-  if (hash === experience.configHash) return false;
-  if (!knownConfigHashes(experience).some((item) => item.hash === hash)) return true;
+  if (server.configHash === experience.configHash) return false;
   // Servers from before servers' config hashes were kept may be running the stored settings
-  return !others.some((server) => server.configHash == null || server.configHash === experience.configHash);
+  const runsStored = (other) => other.configHash == null || other.configHash === experience.configHash;
+  const currentHashes = ({ placeId }) => places.find((place) => place.placeId === placeId).configHashes;
+  if (isOutdated(places, server)) {
+    return !currentHashes(server).includes(experience.configHash) && others.every((other) => isOutdated(places, other) && !runsStored(other));
+  }
+  if (!knownConfigHashes(experience).some((item) => item.hash === server.configHash)) return true;
+  return !others.some((other) => {
+    if (!isOutdated(places, other)) return runsStored(other);
+    const current = currentHashes(other);
+    return !current.includes(server.configHash) && (runsStored(other) || current.includes(experience.configHash));
+  });
 }
 
 // The config hashes to keep once the settings with `hash` are stored
@@ -224,16 +273,26 @@ function cleanStaffList(value, max) {
 // Entries for users who keep (or get) a staff record
 const isStaffEntry = (entry) => entry.canUsePanel || entry.isStaff;
 
+// The writes for a staff member a game server reported. Outdated servers (see isOutdated) can lower the rank on record, but
+// not raise it or confirm it: they don't know who lost their rank in the update.
+function staffWrites(universeId, entry, now, { upsert, outdated }) {
+  const filter = { universeId, userId: entry.userId };
+  if (!outdated) return [{ updateOne: { filter, update: { $set: { ...entry, lastSeenAt: now } }, upsert } }];
+  const { rankId, rankName, rankColour, canUsePanel, isStaff, ...profile } = entry;
+  return [
+    { updateOne: { filter, update: { $set: profile } } },
+    { updateOne: { filter: { ...filter, rankId: { $gt: rankId } }, update: { $set: { rankId, rankName, rankColour, canUsePanel, isStaff } } } },
+  ];
+}
+
 // Saves staff reported by a game server. Users in `removed`, or no longer staff or able to use the panel, are deleted.
 // Once the experience has as many staff records as it can store, only the ones it has are updated. Returns { full }:
 // whether that's the case.
-async function saveStaff(universeId, entries, removed, now) {
+async function saveStaff(universeId, entries, removed, now, { outdated = false } = {}) {
   const keep = entries.filter(isStaffEntry);
   const drop = [...removed, ...entries.filter((entry) => !isStaffEntry(entry)).map((entry) => entry.userId)];
   const full = keep.length > 0 && !(await hasRoom('staff', universeId));
-  const ops = keep.map((entry) => ({
-    updateOne: { filter: { universeId, userId: entry.userId }, update: { $set: { ...entry, lastSeenAt: now } }, upsert: !full },
-  }));
+  const ops = keep.flatMap((entry) => staffWrites(universeId, entry, now, { upsert: !full, outdated }));
   if (drop.length) ops.push({ deleteMany: { filter: { universeId, userId: { $in: drop } } } });
   if (!ops.length) return { full };
   const result = await SrxStaff.bulkWrite(ops, { ordered: false }).catch(resultDespiteDuplicates);
@@ -457,6 +516,8 @@ module.exports = {
   cleanConfig,
   gameActions,
   configIndex,
+  placeVersions,
+  isOutdated,
   configWanted,
   rememberConfigHash,
   cleanStaffList,

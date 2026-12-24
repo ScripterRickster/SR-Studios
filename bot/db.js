@@ -30,7 +30,9 @@ async function connect(name, connection, uri, options = {}) {
       return;
     } catch (err) {
       const wait = Math.min(RETRY_AFTER * 2 ** failures, RETRY_AFTER_MAX);
-      console.error(`${name} error: ${err.message} (trying again in ${wait / SECOND} seconds)`);
+      // Some errors quote the connection string, with the password in it
+      const message = uri ? err.message.replaceAll(uri, '(the connection string)') : err.message;
+      console.error(`${name} error: ${message} (trying again in ${wait / SECOND} seconds)`);
       await new Promise((resolve) => setTimeout(resolve, wait));
     }
   }
