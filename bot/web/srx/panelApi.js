@@ -5,7 +5,7 @@ const SrxStaff = require('../../models/SrxStaff');
 const SrxInfraction = require('../../models/SrxInfraction');
 const SrxAction = require('../../models/SrxAction');
 const SrxIncident = require('../../models/SrxIncident');
-const { usesArchive } = require('../../db');
+const { usesArchive, isDown, reportDown, unlessDown } = require('../../db');
 const { fromOtherSite, getSession } = require('../auth');
 const access = require('./access');
 const records = require('./records');
@@ -239,11 +239,14 @@ async function robloxBans(experience, apiKey, cursor) {
     .filter(({ userId, restriction }) => userId && restriction?.active)
     .map(({ userId, restriction }) => robloxBan(userId, restriction));
   // Roblox doesn't say who banned someone, so it's taken from their latest ban in the SRX records
-  const latest = await SrxInfraction.aggregate([
-    { $match: { universeId: experience.universeId, targetId: { $in: bans.map((ban) => ban.userId) }, type: 'Ban', deletedAt: null } },
-    { $sort: { time: -1 } },
-    { $group: { _id: '$targetId', staffId: { $first: '$staffId' } } },
-  ]);
+  const latest = await unlessDown(
+    SrxInfraction.aggregate([
+      { $match: { universeId: experience.universeId, targetId: { $in: bans.map((ban) => ban.userId) }, type: 'Ban', deletedAt: null } },
+      { $sort: { time: -1 } },
+      { $group: { _id: '$targetId', staffId: { $first: '$staffId' } } },
+    ]),
+    []
+  );
   const staff = new Map(latest.map((item) => [item._id, item.staffId]));
   for (const ban of bans) if (staff.get(ban.userId)) ban.staff = { userId: staff.get(ban.userId), username: null };
   const nextToken = typeof page?.nextPageToken === 'string' && page.nextPageToken ? page.nextPageToken : null;
@@ -904,7 +907,7 @@ function createPanelRouter(limiters, { unconnected, keyHashes } = {}) {
 
       const durationSeconds = type === 'ban' && params.durationDays ? params.durationDays * 86400 : null;
       try {
-        await SrxInfraction.create({
+        const infraction = SrxInfraction.create({
           universeId,
           infractionId,
           targetId: target.userId,
@@ -921,6 +924,10 @@ function createPanelRouter(limiters, { unconnected, keyHashes } = {}) {
           source: 'web',
           updatedAt: now,
         });
+        // It goes ahead without: the game reports the infraction too, once it has carried it out
+        if (!(await unlessDown(infraction, null))) {
+          warning ??= `The ${type} was sent, but it can take a while to show up in the infractions: the website can't reach their database right now.`;
+        }
       } catch (err) {
         if (err.code === 11000) throw new RequestError(409, 'duplicate', 'This has already been sent.');
         throw err;
@@ -1096,6 +1103,13 @@ function createPanelRouter(limiters, { unconnected, keyHashes } = {}) {
       return res.status(503).json({ error: 'roblox_unavailable', message: "Roblox couldn't be reached. Please try again in a moment." });
     }
     if (err.status && err.status < 500) return res.status(err.status).json({ error: 'bad_request', message: "The request couldn't be read." });
+    if (isDown(err)) {
+      reportDown(err);
+      return res.status(503).json({
+        error: 'database_unavailable',
+        message: "The website can't reach its database right now, so this can't be loaded. It keeps trying, so please try again in a few minutes.",
+      });
+    }
     console.error('SRX Web Panel error:', err);
     res.status(500).json({ error: 'server_error', message: 'Something went wrong. Please try again.' });
   });

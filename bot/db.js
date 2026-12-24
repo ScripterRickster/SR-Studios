@@ -11,23 +11,70 @@ const mongoose = require('mongoose');
 // Without `azuredb`, everything is kept in `mongodb`.
 const ARCHIVE_DB_NAME = 'srstudios';
 
+const SECOND = 1000;
+// How long to wait before trying to connect again: longer each time, up to a minute
+const RETRY_AFTER = 5 * SECOND;
+const RETRY_AFTER_MAX = 60 * SECOND;
+
 // The database named in a connection string, if it names one
 const databaseIn = (uri) => /^mongodb(?:\+srv)?:\/\/[^/?#]*\/([^?#]+)/i.exec(uri)?.[1] ?? '';
 
+// Connects to a database, trying again until it works: Mongoose only reconnects by itself once it has been connected.
+// What needs the database waits for the first try, and fails straight away after that until it's connected.
+async function connect(name, connection, uri, options = {}) {
+  for (let failures = 0; ; failures += 1) {
+    try {
+      const bufferTimeoutMS = failures ? 1 : 10 * SECOND;
+      await connection.openUri(uri, { serverSelectionTimeoutMS: 10 * SECOND, ...options, bufferTimeoutMS });
+      console.log(`${name} connected`);
+      return;
+    } catch (err) {
+      const wait = Math.min(RETRY_AFTER * 2 ** failures, RETRY_AFTER_MAX);
+      console.error(`${name} error: ${err.message} (trying again in ${wait / SECOND} seconds)`);
+      await new Promise((resolve) => setTimeout(resolve, wait));
+    }
+  }
+}
+
 function connectArchive(uri) {
-  const connection = mongoose.createConnection(uri, {
+  const connection = mongoose.createConnection();
+  connect('Azure DocumentDB', connection, uri, {
     // Azure DocumentDB doesn't support retryable writes (the connection strings it gives out turn them off too)
     retryWrites: false,
     // Azure drops connections that sit idle for too long
     maxIdleTimeMS: 120_000,
     ...(databaseIn(uri) ? {} : { dbName: ARCHIVE_DB_NAME }),
   });
-  connection.on('connected', () => console.log('Azure DocumentDB connected'));
-  connection.on('error', (err) => console.error('Azure DocumentDB error:', err.message));
   return connection;
 }
 
 const usesArchive = Boolean(process.env.azuredb);
 const archive = usesArchive ? connectArchive(process.env.azuredb) : mongoose;
+const isArchiveConnected = () => (usesArchive ? archive : mongoose.connection).readyState === mongoose.STATES.connected;
 
-module.exports = { archive, usesArchive };
+// Errors of a database that can't be reached, rather than of what it was asked to do. Bulk writes wrap them in their own.
+const DOWN = /^Mongo(?:Network|NetworkTimeout|ServerSelection|NotConnected|TopologyClosed|ServerClosed|PoolCleared|PoolClosed|WaitQueueTimeout)Error$/;
+const isDown = (err) =>
+  DOWN.test(err?.name) || DOWN.test(err?.errorResponse?.name) || (err?.name === 'MongooseError' && /buffering timed out/.test(err.message));
+
+let reportedDownAt = 0;
+
+// Logs that a database is down, at most once a minute: everything that needs it runs into the same thing
+function reportDown(err) {
+  if (Date.now() - reportedDownAt < 60 * SECOND) return;
+  reportedDownAt = Date.now();
+  console.error("A database can't be reached:", err.message);
+}
+
+// The result of something that uses a database, or `fallback` when it's down
+async function unlessDown(promise, fallback) {
+  try {
+    return await promise;
+  } catch (err) {
+    if (!isDown(err)) throw err;
+    reportDown(err);
+    return fallback;
+  }
+}
+
+module.exports = { archive, usesArchive, isArchiveConnected, connect, isDown, reportDown, unlessDown };

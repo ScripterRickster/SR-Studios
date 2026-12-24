@@ -1,6 +1,7 @@
 const SrxStaff = require('../../models/SrxStaff');
 const SrxInfraction = require('../../models/SrxInfraction');
 const SrxAction = require('../../models/SrxAction');
+const { unlessDown } = require('../../db');
 const { createCache } = require('./access');
 const { logActionResult } = require('./logs');
 const { isObject, list, bool, parseId, parseInteger, clip, colour, assetId, fraction, isInfractionId } = require('./validate');
@@ -381,9 +382,9 @@ async function finishAction(filter, { ok, error = null, result = null }, now) {
   const infractionId = action?.params?.infractionId;
   if (action && !ok && infractionId) {
     if (action.type === 'deleteInfraction') {
-      await SrxInfraction.updateOne({ universeId: action.universeId, infractionId }, { $unset: { deletedAt: 1, deletedBy: 1 } });
+      await unlessDown(SrxInfraction.updateOne({ universeId: action.universeId, infractionId }, { $unset: { deletedAt: 1, deletedBy: 1 } }), null);
     } else if (INFRACTION_TYPES[action.type] && !action.params.appliedViaCloud) {
-      await SrxInfraction.updateOne({ universeId: action.universeId, infractionId, deletedAt: null }, { $set: { deletedAt: now } });
+      await unlessDown(SrxInfraction.updateOne({ universeId: action.universeId, infractionId, deletedAt: null }, { $set: { deletedAt: now } }), null);
     }
   }
   if (action) await logActionResult(action);

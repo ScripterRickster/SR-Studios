@@ -4,6 +4,7 @@ require('dotenv').config({ path: path.join(__dirname, '..', '.env'), quiet: true
 const { Client, Collection, Events, GatewayIntentBits, REST, Routes } = require('discord.js');
 const fs = require('fs');
 const mongoose = require('mongoose');
+const { connect } = require('./db');
 const startWebServer = require('./web/server');
 const { reencryptOpenCloudKeys } = require('./web/srx/openCloud');
 
@@ -16,15 +17,10 @@ const client = new Client({
 });
 
 // The main database. Long-term history goes to Azure DocumentDB when `azuredb` is set (see db.js).
-mongoose.connect(process.env.mongodb, {
-  useNewUrlParser: true,
-  useUnifiedTopology: true,
-}).then(() => {
-  console.log('MongoDB connected');
+connect('MongoDB', mongoose.connection, process.env.mongodb).then(() => {
   // Moves Open Cloud keys saved with srxencryptionkeyprevious onto the current srxencryptionkey
   reencryptOpenCloudKeys().catch(err => console.error("SRX Web Panel: saved Open Cloud keys couldn't be checked:", err.message));
-})
-  .catch(err => console.error('MongoDB error:', err));
+});
 
 // Command loading
 client.commands = new Collection();

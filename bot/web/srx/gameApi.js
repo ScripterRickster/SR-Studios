@@ -1,6 +1,7 @@
 const express = require('express');
 const SrxExperience = require('../../models/SrxExperience');
 const SrxAction = require('../../models/SrxAction');
+const { isArchiveConnected, unlessDown } = require('../../db');
 const { getBaseUrl } = require('../../utils/verification');
 const { createCache } = require('./access');
 const { parseConnectionKey, connectionKeyMatches, hashIp } = require('./crypto');
@@ -32,6 +33,8 @@ const KEY_HASH_TTL = 60 * 1000;
 // How many seconds game servers wait before asking again while the panel is turned off for their experience. SRX never
 // waits longer than this.
 const TURNED_OFF_RETRY = 600;
+// How many seconds game servers keep their logs before sending them again, while the database for them can't be reached
+const LOGS_RETRY = 60;
 // Incidents for requests that went over the row limits per request, or the rows an experience can store
 const BATCH_LIMIT = 'srx-game-batch';
 const STORED_LIMIT = 'srx-game-stored';
@@ -44,6 +47,13 @@ const pollAfter = (servers) => Math.min(120, Math.max(10, Math.ceil(servers / 10
 const literal = (values) => Object.fromEntries(Object.entries(values).map(([key, value]) => [key, { $literal: value }]));
 
 const badRequest = (res, message) => res.status(400).json({ error: 'bad_request', message });
+
+// While the database with the infractions and logs can't be reached, game servers keep what they have for it and send it
+// again later. An error would make them hold up all of their requests for minutes, heartbeats and web actions included.
+// SRX only keeps infractions when they're turned away, so they get the shortest wait there is.
+const sendLogsLater = (res) => res.json({ ok: true, accepted: 0, duplicates: 0, invalid: 0, processedLogs: 0, logsRetryAfter: LOGS_RETRY });
+const sendInfractionsLater = (res) =>
+  res.set('Retry-After', '1').status(429).json({ error: 'database_unavailable', message: "The website can't reach its database right now.", retryAfter: 1 });
 
 // How many items of a list sent by a game server are past `max`
 const excess = (value, max) => (Array.isArray(value) ? Math.max(0, value.length - max) : 0);
@@ -269,6 +279,7 @@ function createGameRouter(limiters, { unconnected = createCache(10_000), keyHash
     if (events.some((event) => Array.isArray(event?.infractions) && event.infractions.length > MAX_SYNCED)) {
       return badRequest(res, `At most ${MAX_SYNCED} infractions can be synced at once.`);
     }
+    if (!isArchiveConnected()) return sendInfractionsLater(res);
 
     // Whole events are taken, in order, while their rows fit
     const now = new Date();
@@ -282,7 +293,8 @@ function createGameRouter(limiters, { unconnected = createCache(10_000), keyHash
     // Over the row allowances, the game sends the batch again later
     const retryAfter = takeRows(req, rows);
     if (retryAfter) return sendRateLimited(res, retryAfter);
-    const { full } = await records.writeInfractions(universeId, eventRows.slice(0, processed).flat());
+    const written = await unlessDown(records.writeInfractions(universeId, eventRows.slice(0, processed).flat()), null);
+    if (!written) return sendInfractionsLater(res);
 
     const answer = { ok: true };
     if (processed < events.length) {
@@ -290,7 +302,7 @@ function createGameRouter(limiters, { unconnected = createCache(10_000), keyHash
       Object.assign(answer, { processedEvents: processed, skippedEvents: events.length - processed, skippedItems });
       rowIncident(req, BATCH_LIMIT, { processedEvents: processed, skippedEvents: events.length - processed, skippedItems });
     }
-    if (full) {
+    if (written.full) {
       answer.storageFull = true;
       rowIncident(req, STORED_LIMIT, { rows: 'infractions', limit: records.MAX_STORED.infractions });
     }
@@ -326,7 +338,7 @@ function createGameRouter(limiters, { unconnected = createCache(10_000), keyHash
     if (!action) return notClaimed();
     // A lookup's infractions count against the row allowances too, but the acknowledgement goes through either way
     if (ok && lookup && action.targetId && !takeRows(req, lookup.infractions.length)) {
-      const { full } = await records.saveInfractions(universeId, action.targetId, lookup.infractions, now);
+      const { full } = await unlessDown(records.saveInfractions(universeId, action.targetId, lookup.infractions, now), {});
       if (full) rowIncident(req, STORED_LIMIT, { rows: 'infractions', limit: records.MAX_STORED.infractions });
     }
     res.json({ ok: true });
@@ -376,6 +388,7 @@ function createGameRouter(limiters, { unconnected = createCache(10_000), keyHash
     const { logs: sent } = req.body;
     if (!Array.isArray(sent)) return badRequest(res, 'logs must be a list.');
     if (sent.length > MAX_LOGS) return badRequest(res, `At most ${MAX_LOGS} log entries can be sent at once.`);
+    if (!isArchiveConnected()) return sendLogsLater(res);
 
     const now = Date.now();
     const entries = sent.map((entry) => logs.cleanLogEntry(entry, now));
@@ -390,9 +403,10 @@ function createGameRouter(limiters, { unconnected = createCache(10_000), keyHash
     }
     if (rows) takeAll(buckets, rows, now);
     const saving = entries.slice(0, processed).filter(Boolean);
-    const { accepted, duplicates } = await logs.saveLogs(universeId, saving, { jobId, placeId }, new Date(now));
+    const saved = await unlessDown(logs.saveLogs(universeId, saving, { jobId, placeId }, new Date(now)), null);
+    if (!saved) return sendLogsLater(res);
 
-    const answer = { ok: true, accepted, duplicates, invalid: processed - saving.length };
+    const answer = { ok: true, ...saved, invalid: processed - saving.length };
     if (processed < entries.length) {
       const waiting = entries.slice(processed).filter(Boolean).length;
       answer.processedLogs = processed;
