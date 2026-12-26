@@ -207,6 +207,73 @@
   color: #ffb0b1;
 }
 
+/* Notices with a heading of their own, next to each other where there's room */
+.srx-callouts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 21rem), 1fr));
+  gap: 0.75rem;
+}
+
+.srx-callout {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  padding: 0.85rem 1rem;
+  border: 1px solid;
+  border-radius: var(--card-radius);
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+
+.srx-callout > .srx-icon {
+  flex-shrink: 0;
+  margin-top: 0.1rem;
+}
+
+.srx-callout-body {
+  display: grid;
+  gap: 0.45rem;
+  min-width: 0;
+}
+
+.srx-callout h3 {
+  margin: 0;
+  font-size: 0.98rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.srx-callout p,
+.srx-callout ul {
+  margin: 0;
+}
+
+.srx-callout ul {
+  display: grid;
+  gap: 0.3rem;
+  padding-left: 1.1rem;
+}
+
+.srx-callout-warning {
+  border-color: rgba(255, 176, 32, 0.45);
+  background: rgba(255, 176, 32, 0.1);
+  color: #ffe2a8;
+}
+
+.srx-callout-warning > .srx-icon {
+  color: var(--warning);
+}
+
+.srx-callout-success {
+  border-color: rgba(47, 191, 113, 0.4);
+  background: rgba(47, 191, 113, 0.08);
+  color: #cdeedb;
+}
+
+.srx-callout-success > .srx-icon {
+  color: var(--success);
+}
+
 .srx-error-card {
   display: grid;
   gap: 0.75rem;

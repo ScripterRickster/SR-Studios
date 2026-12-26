@@ -107,10 +107,11 @@ function onlineSummary(experience, now) {
   return { servers: servers.length, players: servers.reduce((total, server) => total + (server.playerCount || 0), 0) };
 }
 
-const openCloudSummary = (experience) => ({
+// Only the owner can replace the key, so only they need to see which one it is
+const openCloudSummary = (experience, isOwner) => ({
   configured: Boolean(experience.openCloud?.encryptedKey),
   available: isEncryptionConfigured(),
-  last4: experience.openCloud?.encryptedKey ? experience.openCloud.last4 ?? null : null,
+  last4: isOwner && experience.openCloud?.encryptedKey ? experience.openCloud.last4 ?? null : null,
   permissions: experience.openCloud?.encryptedKey ? { ...NO_OPEN_CLOUD, ...experience.openCloud.permissions } : { ...NO_OPEN_CLOUD },
 });
 
@@ -932,7 +933,7 @@ function createPanelRouter(limiters, { unconnected, connections } = {}) {
           connectedAt: iso(experience.connectedAt),
           // Only the owner can replace the key, so only they need to see which one is in use
           keyPrefix: permissions.manageConnection ? experience.keyPrefix ?? null : null,
-          openCloud: openCloudSummary(experience),
+          openCloud: openCloudSummary(experience, permissions.manageConnection),
           configured: Boolean(experience.config),
           excludeAltsInBans: Boolean(experience.config?.excludeAltsInBans),
           // The web action types the game can run, and what rank changes and the Commands tab need

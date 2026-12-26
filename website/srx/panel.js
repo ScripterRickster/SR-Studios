@@ -163,6 +163,9 @@
   const card = (...children) => element('div', { class: 'srx-card' }, ...children);
   const muted = (text) => element('p', { class: 'srx-muted', text });
   const alertBox = (text, kind = 'info') => element('p', { class: `srx-alert srx-alert-${kind}`, role: kind === 'error' ? 'alert' : null, text });
+  // A notice with a heading of its own. `kind` is warning or success.
+  const callout = (kind, iconName, title, ...children) =>
+    element('div', { class: `srx-callout srx-callout-${kind}` }, icon(iconName, 20), element('div', { class: 'srx-callout-body' }, element('h3', { text: title }), ...children));
 
   function loading(text = 'Loading…') {
     return element('div', { class: 'srx-status', role: 'status' }, element('span', { class: 'srx-spinner', 'aria-hidden': 'true' }), element('span', { text }));
@@ -3601,11 +3604,38 @@
       return card(status, permissionList, alertBox("Open Cloud keys can't be saved on this website yet, because it has no encryption key set up.", 'warning'));
     }
 
+    const notices = element(
+      'div',
+      { class: 'srx-callouts' },
+      callout(
+        'warning',
+        'alert',
+        "This is optional. We're not asking for your key.",
+        element('p', {
+          text: "You don't need one to use the panel. All it adds is that bans also work while none of your servers are running, and that the ban list and infractions come straight from Roblox.",
+        }),
+        element('p', { text: "If you'd like that and add a key, it's entirely your own choice and your own responsibility." })
+      ),
+      callout(
+        'success',
+        'shield',
+        'If you add one, your key and data stay protected.',
+        element(
+          'ul',
+          {},
+          [
+            "The key is encrypted before it's saved. Nobody can see it on the panel after that, not even you: you only see its last 4 characters.",
+            "It's only ever sent to Roblox, for this experience's bans and infractions. It's never in logs or backups.",
+            'You can remove it here at any time. That deletes it straight away, and so does disconnecting the experience.',
+          ].map((text) => element('li', { text }))
+        )
+      )
+    );
     const keyField = textField('apiKey', openCloud.configured ? 'Replace the key' : 'API key', {
       type: 'password',
       required: true,
       placeholder: 'Paste your Open Cloud API key',
-      hint: "Create one at create.roblox.com under Open Cloud → API Keys, for this experience with user-restrictions (read and write) and data stores (read entries). It's stored encrypted, and only its last 4 characters are ever shown again.",
+      hint: "Create one at create.roblox.com under Open Cloud → API Keys. Only give it this experience, with user-restrictions (read and write) and data stores (read entries), so it can't be used for anything else.",
       extra: { maxlength: 4000, spellcheck: 'false' },
     });
     const save = button('Save key', { kind: 'primary', type: 'submit', iconName: 'cloud' });
@@ -3638,7 +3668,7 @@
       await panel.refresh();
       redraw();
     });
-    return card(status, permissionList, form);
+    return card(notices, status, permissionList, form);
   }
 
   function themeCard(panel) {
@@ -3674,7 +3704,7 @@
         content,
         section('Connection', connectionCard(panel)),
         section('Who can use the web panel', accessRanksCard(panel)),
-        section('Roblox Open Cloud', openCloudCard(panel, draw)),
+        section('Roblox Open Cloud (optional)', openCloudCard(panel, draw)),
         section('Theme', themeCard(panel)),
         section('Disconnect', disconnectCard(panel))
       );
