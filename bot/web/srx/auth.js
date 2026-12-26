@@ -78,12 +78,12 @@ async function isSiteOwner(req, session = getSrxSession(req)) {
   }
 }
 
-// Rate limits a request from the browser: by Roblox account when there is one (reads and changes separately), otherwise
-// by IP address. Answers it and returns true when it's over the limit.
-function isBrowserRateLimited(req, res, limiters, session = getSrxSession(req)) {
+// Rate limits a request from the browser: by Roblox account when there is one (reads and changes separately, unless it
+// has a `limiter` of its own), otherwise by IP address. Answers it and returns true when it's over the limit.
+function isBrowserRateLimited(req, res, limiters, session = getSrxSession(req), limiter = null) {
   if (!session) return isRateLimited(req, res, limiters.public, hashIp(req.ip), { source: 'web' });
-  const limiter = req.method === 'GET' || req.method === 'HEAD' ? limiters.webRead : limiters.webWrite;
-  return isRateLimited(req, res, limiter, session.robloxId, {
+  const reads = req.method === 'GET' || req.method === 'HEAD';
+  return isRateLimited(req, res, limiter ?? (reads ? limiters.webRead : limiters.webWrite), session.robloxId, {
     source: 'web',
     robloxId: session.robloxId,
     robloxUsername: session.username,

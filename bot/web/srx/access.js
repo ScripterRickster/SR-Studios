@@ -9,8 +9,12 @@ const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 // What experience owners get before the game has sent its settings
 const OWNER_RANK = { id: 999, name: 'Owner', colour: null, canUsePanel: true, isStaff: true };
-// Experiences looked at when listing the ones someone can use the panel for
+// Experiences looked at when listing the ones someone can use the panel for, and how many of them at a time, with what's
+// needed for that: some have a lot of servers and rank binds
 const MAX_CANDIDATES = 200;
+const CANDIDATES_AT_ONCE = 10;
+const CANDIDATE_FIELDS =
+  'universeId name creator configUpdatedAt lastHeartbeatAt config.ranks config.rankBinds servers.lastSeen servers.playerCount';
 // Groups whose games are offered for connecting
 const MAX_OWNED_GROUPS = 25;
 // How long a staff record can give someone a rank after the game last reported them. Games report staff while they're
@@ -43,9 +47,14 @@ function createCache(max) {
   }
 
   function set(key, value, ttl) {
+    const now = Date.now();
     entries.delete(key);
-    if (entries.size >= max) entries.delete(entries.keys().next().value);
-    entries.set(key, { value, expiresAt: Date.now() + ttl });
+    // The oldest ones run out first
+    for (const [oldest, entry] of entries) {
+      if (entry.expiresAt > now && entries.size < max) break;
+      entries.delete(oldest);
+    }
+    entries.set(key, { value, expiresAt: now + ttl });
   }
 
   // The cached value for `key`, or what `load` returns. Lookups for the same key at the same time share one load.
@@ -54,21 +63,33 @@ function createCache(max) {
     const entry = peek(key);
     if (entry) return Promise.resolve(entry.value);
     if (!loading.has(key)) {
-      const promise = (async () => {
-        try {
-          const value = await load();
-          set(key, value, typeof ttl === 'function' ? ttl(value) : ttl);
+      // One that's forgotten while it loads isn't kept: it may be from before whatever it was forgotten for
+      const isWanted = () => loading.get(key) === promise;
+      const promise = Promise.resolve()
+        .then(load)
+        .then((value) => {
+          if (isWanted()) set(key, value, typeof ttl === 'function' ? ttl(value) : ttl);
           return value;
-        } finally {
-          loading.delete(key);
-        }
-      })();
+        })
+        .finally(() => {
+          if (isWanted()) loading.delete(key);
+        });
       loading.set(key, promise);
     }
     return loading.get(key);
   }
 
-  return { peek, set, remember, delete: (key) => entries.delete(key), clear: () => entries.clear() };
+  function forget(key) {
+    entries.delete(key);
+    loading.delete(key);
+  }
+
+  // Forgets the entries whose keys `matches` says yes to
+  function deleteWhere(matches) {
+    for (const key of [...entries.keys(), ...loading.keys()]) if (matches(key)) forget(key);
+  }
+
+  return { peek, set, remember, delete: forget, deleteWhere, clear: () => deleteWhere(() => true) };
 }
 
 // Looks up many IDs at once. Cached ones come from `cache`; the rest are fetched `chunk` at a time by `fetchMany`, which
@@ -402,9 +423,9 @@ function targetProblem(type, actorRank, targetRank, { command, param } = {}) {
   return null;
 }
 
-// The connected experiences `user` can use the panel for, each with { experience, rank }. `partial` is true when some
-// couldn't be checked because Roblox couldn't be reached.
-async function findPanelExperiences(user) {
+// The connected experiences `user` can use the panel for, each as what `describe(experience, rank)` says about it.
+// `partial` is true when some couldn't be checked because Roblox couldn't be reached.
+async function findPanelExperiences(user, describe) {
   let partial = false;
   const groupRoles = await getUserGroupRoles(user.userId).catch(() => {
     partial = true;
@@ -414,27 +435,37 @@ async function findPanelExperiences(user) {
   const staffOf = await SrxStaff.find({ userId: user.userId }, { universeId: 1 }).limit(MAX_CANDIDATES).lean();
   const names = [String(user.userId), user.username?.toLowerCase()].filter(Boolean);
 
-  const experiences = await SrxExperience.find({
-    $or: [
-      { 'creator.type': 'User', 'creator.id': user.userId },
-      { 'creator.type': 'Group', 'creator.id': { $in: ownedGroups } },
-      { universeId: { $in: staffOf.map((staff) => staff.universeId) } },
-      { bindUsers: { $in: names } },
-      { bindGroups: { $in: [...groupRoles.keys()] } },
-      { defaultPanelAccess: true },
-    ],
-  })
-    .select('-keyHash -openCloud.encryptedKey -servers.players')
-    .limit(MAX_CANDIDATES)
-    .lean();
+  const candidates = ($or) => SrxExperience.find({ $or }, { universeId: 1 }).limit(MAX_CANDIDATES).lean();
+  const own = await candidates([
+    { 'creator.type': 'User', 'creator.id': user.userId },
+    { 'creator.type': 'Group', 'creator.id': { $in: ownedGroups } },
+  ]);
+  const others = await candidates([
+    { universeId: { $in: staffOf.map((staff) => staff.universeId) } },
+    { bindUsers: { $in: names } },
+    { bindGroups: { $in: [...groupRoles.keys()] } },
+    { defaultPanelAccess: true },
+  ]);
+  // Their own come first, so others can't push them off the list by making someone staff in a lot of experiences
+  const universeIds = [...new Set([...own, ...others].map((experience) => experience.universeId))].slice(0, MAX_CANDIDATES);
 
   // Fetched together up front rather than one by one for each owner check
-  await getUniverses(experiences.map((experience) => experience.universeId)).catch(() => null);
-  const checked = await Promise.allSettled(
-    experiences.map(async (experience) => ({ experience, rank: (await resolveAccess(experience, user)).rank }))
-  );
-  if (checked.some((item) => item.status === 'rejected')) partial = true;
-  const usable = checked.filter((item) => item.status === 'fulfilled' && item.value.rank?.canUsePanel).map((item) => item.value);
+  await getUniverses(universeIds).catch(() => null);
+  const usable = [];
+  for (let index = 0; index < universeIds.length; index += CANDIDATES_AT_ONCE) {
+    const ids = universeIds.slice(index, index + CANDIDATES_AT_ONCE);
+    const experiences = await SrxExperience.find({ universeId: { $in: ids } }).select(CANDIDATE_FIELDS).lean();
+    const checked = await Promise.allSettled(
+      experiences.map(async (experience) => {
+        const { rank } = await resolveAccess(experience, user);
+        return rank?.canUsePanel ? describe(experience, rank) : null;
+      })
+    );
+    for (const { status, value } of checked) {
+      if (status === 'rejected') partial = true;
+      else if (value) usable.push(value);
+    }
+  }
   return { usable, partial, groupRoles, ownedGroups };
 }
 

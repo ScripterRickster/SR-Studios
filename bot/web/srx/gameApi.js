@@ -1,4 +1,3 @@
-const express = require('express');
 const SrxExperience = require('../../models/SrxExperience');
 const SrxAction = require('../../models/SrxAction');
 const { isArchiveConnected, unlessDown } = require('../../db');
@@ -9,10 +8,24 @@ const { isRateLimited, sendRateLimited, recordIncident, routeLabel, takeAll } = 
 const { isObject, list, bool, parseId, parseInteger, clip, isInfractionId, isJobId } = require('./validate');
 const records = require('./records');
 const logs = require('./logs');
+const insights = require('./insights');
 const { isTurnedOff } = require('./webAccess');
+const { Gate, createRouter, takePlace, jsonBody } = require('./gate');
 
-const BODY_LIMIT = '256kb';
+const BODY_LIMIT = 256 * 1024;
+const MB = 1_000_000;
+// About how much memory (in bytes) it takes to look at another server of an experience, and at the version one of its places
+// is on (see records.placeVersions)
+const SERVER_MEMORY = 600;
+const PLACE_MEMORY = 1000;
+// How long a body can take to get here, in ms. Game servers have fast connections.
+const BODY_DEADLINE = 8000;
+const MAX_CONFIG_HASH = 64;
+// How much text the result of an action can have altogether
+const MAX_RESULT = 4000;
 const MAX_SERVERS = 2000;
+// Player IDs kept for the servers of an experience altogether, so they fit in its document: a server can have 700 players
+const MAX_PLAYER_IDS = 100_000;
 const MAX_EVENTS = 50;
 const MAX_SYNCED = 200;
 // Rows one request can write: infractions (from all of its events together), staff records, and staff records taken
@@ -28,16 +41,26 @@ const UNIVERSE_HEADER = /^\d{1,20}$/;
 const DAY_SECONDS = 24 * 60 * 60;
 // How long a universe that isn't connected is remembered as such
 const NOT_CONNECTED_TTL = 60 * 1000;
-// How long a connected universe's key hash is remembered, so floods of wrong keys don't each reach the database
-const KEY_HASH_TTL = 60 * 1000;
+// How long a connected one's key hash and name are remembered, so not every request has to look them up
+const CONNECTION_TTL = 60 * 1000;
+// A wrong key can be a new one, made on another copy of the website. It's looked up again when what's remembered is older
+// than this, so floods of wrong keys don't each reach the database.
+const KEY_RECHECK = 5 * 1000;
 // How many seconds game servers wait before asking again while the panel is turned off for their experience. SRX never
 // waits longer than this.
 const TURNED_OFF_RETRY = 600;
 // How many seconds game servers keep their logs before sending them again, while the database for them can't be reached
 const LOGS_RETRY = 60;
-// Incidents for requests that went over the row limits per request, or the rows an experience can store
+// Incidents for requests that went over the row limits per request, or the rows an experience can store, and for ones there
+// was no room for because of the experience's others
 const BATCH_LIMIT = 'srx-game-batch';
 const STORED_LIMIT = 'srx-game-stored';
+const BUSY_LIMIT = 'srx-game-busy';
+// What a heartbeat needs to know about the experience. Of its settings, which can be big, that's only whether there are any.
+const HEARTBEAT_FIELDS = [
+  ...['jobId', 'placeId', 'placeVersion', 'playerCount', 'lastSeen', 'startedAt', 'configHash'].map((field) => `servers.${field}`),
+  ...['placeVersions', 'configHash', 'configHashes', 'configUpdatedAt', 'config.saveRanks'],
+].join(' ');
 
 // Game servers check in less often as an experience grows, to stay under the srx-game-universe limit
 const heartbeatAfter = (servers) => (servers > 300 ? 120 : 60);
@@ -47,6 +70,14 @@ const pollAfter = (servers) => Math.min(120, Math.max(10, Math.ceil(servers / 10
 const literal = (values) => Object.fromEntries(Object.entries(values).map(([key, value]) => [key, { $literal: value }]));
 
 const badRequest = (res, message) => res.status(400).json({ error: 'bad_request', message });
+
+// The gates for the bodies of game servers' requests, in bytes: how much of them can come in at once, and how much memory
+// handling them can take, altogether and for the experiences of one account. SRX's are a few kB each, so games only have to
+// wait when a lot of their servers close at the same time, for example.
+const bodyGates = () => ({
+  arriving: new Gate(16 * MB, { each: 2 * MB, waitingEach: 8 * MB }),
+  handling: new Gate(24 * MB, { each: 8 * MB, waiting: Infinity }),
+});
 
 // While the database with the infractions and logs can't be reached, game servers keep what they have for it and send it
 // again later. An error would make them hold up all of their requests for minutes, heartbeats and web actions included.
@@ -58,12 +89,23 @@ const sendInfractionsLater = (res) =>
 // How many items of a list sent by a game server are past `max`
 const excess = (value, max) => (Array.isArray(value) ? Math.max(0, value.length - max) : 0);
 
+// Looks up a connected experience for the requests of its game servers: { experience, at, running, stored, places }, with
+// when that was, how many servers it has running, how many are on its list, and how many places it has. Null when it isn't
+// connected.
+async function loadConnection(universeId) {
+  const found = await SrxExperience.findOne({ universeId }).select('universeId keyHash name connectedBy servers.lastSeen placeVersions.placeId').lean();
+  if (!found) return null;
+  const { servers = [], placeVersions = [], ...experience } = found;
+  return { experience, at: Date.now(), running: records.freshServers({ servers }).length, stored: servers.length, places: placeVersions.length };
+}
+
 // The game server API (section 2 of the SRX Web Panel spec), for /api/srx/v1/game. Game servers send their experience's
-// connection key with every request. `unconnected` remembers universes that aren't connected, and `keyHashes` the key
-// hashes of ones that are (caches from access.js).
-function createGameRouter(limiters, { unconnected = createCache(10_000), keyHashes = createCache(10_000) } = {}) {
-  const router = express.Router();
-  const json = express.json({ limit: BODY_LIMIT });
+// connection key with every request. `unconnected` remembers universes that aren't connected, and `connections` what
+// loadConnection found of ones that are (caches from access.js).
+function createGameRouter(limiters, { unconnected = createCache(10_000), connections = createCache(10_000) } = {}) {
+  const router = createRouter();
+  // Who the places in gates are for. Someone can have a lot of experiences, so it isn't each of those.
+  const ofAccount = (req) => req.srx.experience.connectedBy?.robloxId ?? req.srx.universeId;
   const requireObject = (req, res, next) => (isObject(req.body) ? next() : badRequest(res, 'The request body must be a JSON object.'));
 
   // Who to blame for a game server going over a limit: the experience and whoever connected it
@@ -112,29 +154,35 @@ function createGameRouter(limiters, { unconnected = createCache(10_000), keyHash
     const universeId = parseId(keyUniverse);
     if (!universeId || (headerUniverse !== undefined && headerUniverse !== keyUniverse)) return invalidKey();
     const notConnected = () => fail('not_connected', 'This experience is not connected to the SRX Web Panel.');
-    // Floods of requests for universes that aren't connected, or with the wrong key, don't each reach the database
+    // Floods of requests for universes that aren't connected don't each reach the database
     if (unconnected.peek(universeId)) return notConnected();
-    const knownHash = keyHashes.peek(universeId);
-    if (knownHash && !connectionKeyMatches(key, knownHash.value)) return invalidKey();
-    const experience = await SrxExperience.findOne({ universeId }).select('-servers.players').lean();
-    if (!experience) {
-      keyHashes.delete(universeId);
+    const lookUp = () => connections.remember(universeId, CONNECTION_TTL, () => loadConnection(universeId));
+    const isKeyOf = ({ experience }) => connectionKeyMatches(key, experience.keyHash);
+    let connection = await lookUp();
+    if (connection && !isKeyOf(connection) && Date.now() - connection.at > KEY_RECHECK) {
+      if (connections.peek(universeId)?.value === connection) connections.delete(universeId);
+      connection = await lookUp();
+    }
+    if (!connection) {
+      connections.delete(universeId);
       unconnected.set(universeId, true, NOT_CONNECTED_TTL);
       return notConnected();
     }
-    keyHashes.set(universeId, experience.keyHash, KEY_HASH_TTL);
-    if (!connectionKeyMatches(key, experience.keyHash)) return invalidKey();
+    if (!isKeyOf(connection)) return invalidKey();
 
     const jobId = req.get('x-srx-job');
     if (!isJobId(jobId)) return badRequest(res, 'X-SRX-Job is missing or invalid.');
     req.srx = {
-      experience,
+      experience: connection.experience,
+      connection,
       universeId,
       jobId,
       placeId: parseId(req.get('x-srx-place')),
       version: clip(req.get('x-srx-version') ?? '', 32),
     };
     if (isRateLimited(req, res, limiters.gameUniverse, String(universeId), gameIncident(req.srx))) return;
+    const bytes = req.get('transfer-encoding') === undefined ? Math.min(Number(req.get('content-length') ?? 0), BODY_LIMIT) : BODY_LIMIT;
+    if (isRateLimited(req, res, limiters.gameBytes, String(ofAccount(req)), gameIncident(req.srx), { cost: bytes })) return;
     // A 429 is what makes game servers wait and then try again: they stop for good after a 401, so they'd have to be
     // restarted once the panel is turned back on, and keep asking every few seconds after a 403
     if (await isTurnedOff(universeId)) {
@@ -153,8 +201,8 @@ function createGameRouter(limiters, { unconnected = createCache(10_000), keyHash
     if (!isRateLimited(req, res, limiter, `${req.srx.universeId}:${req.srx.jobId}`, gameIncident(req.srx))) next();
   };
 
-  // Records an incident for a game server going over one of the row limits
-  const rowIncident = (req, limiter, details) =>
+  // Records an incident for a game server's request going over one of the limits
+  const limitIncident = (req, limiter, details) =>
     recordIncident({
       ...gameIncident(req.srx),
       limiter,
@@ -164,13 +212,28 @@ function createGameRouter(limiters, { unconnected = createCache(10_000), keyHash
       details,
     });
 
+  // Answers a request that `gate` had no room for
+  const tooManyAtOnce = (req, res, gate) => {
+    if (gate.isCrowdedBy(ofAccount(req))) limitIncident(req, BUSY_LIMIT);
+    res.set('Retry-After', '5').status(429).json({ error: 'busy', message: 'Too many requests at once. Please try again in a moment.', retryAfter: 5 });
+  };
+  // Reads the JSON body of a request. The history has its own database, so what goes there has its own gates: heartbeats and
+  // web actions go on while that one is slow.
+  const readJson = (gates, extra) => jsonBody({ limit: BODY_LIMIT, deadline: BODY_DEADLINE, ...gates, keyOf: ofAccount, refuse: tooManyAtOnce, extra });
+  const mainGates = bodyGates();
+  const json = readJson(mainGates);
+  const staffJson = readJson(mainGates, ({ srx: { connection } }) => connection.places * PLACE_MEMORY);
+  const heartbeatJson = readJson(mainGates, ({ srx: { connection } }) => connection.places * PLACE_MEMORY + connection.stored * SERVER_MEMORY);
+  const historyJson = readJson(bodyGates());
+  const polls = new Gate(300, { each: 100, waiting: 1200, waitingEach: 600 });
+
   // Takes `rows` from the experience's row allowance and everyone's (srx-game-rows and srx-game-rows-all), if both have
   // them. Returns 0, or how many seconds to wait (after recording an incident).
   const takeRows = (req, rows) => {
     if (!rows) return 0;
     const short = takeAll([[limiters.gameRows, String(req.srx.universeId)], [limiters.gameRowsAll, 'all']], rows);
     if (!short) return 0;
-    rowIncident(req, short.limiter.name, { rows });
+    limitIncident(req, short.limiter.name, { rows });
     return short.retryAfter;
   };
 
@@ -181,22 +244,24 @@ function createGameRouter(limiters, { unconnected = createCache(10_000), keyHash
     const overRemoved = excess(removed, MAX_REMOVED);
     if (overStaff + deferred) answer.skippedStaff = overStaff + deferred;
     if (overRemoved) answer.skippedRemoved = overRemoved;
-    if (overStaff || overRemoved) rowIncident(req, BATCH_LIMIT, { skippedStaff: overStaff, skippedRemoved: overRemoved });
+    if (overStaff || overRemoved) limitIncident(req, BATCH_LIMIT, { skippedStaff: overStaff, skippedRemoved: overRemoved });
     if (full) {
       answer.storageFull = true;
-      rowIncident(req, STORED_LIMIT, { rows: 'staff', limit: records.MAX_STORED.staff });
+      limitIncident(req, STORED_LIMIT, { rows: 'staff', limit: records.MAX_STORED.staff });
     }
     return answer;
   };
 
-  router.post('/heartbeat', limit(limiters.gameHeartbeat), json, requireObject, async (req, res) => {
-    const { experience, universeId, jobId } = req.srx;
+  router.post('/heartbeat', limit(limiters.gameHeartbeat), heartbeatJson, requireObject, async (req, res) => {
+    const { connection, universeId, jobId } = req.srx;
     const body = req.body;
+    const stored = await SrxExperience.findOne({ _id: req.srx.experience._id }).select(HEARTBEAT_FIELDS).lean();
+    const experience = { ...req.srx.experience, ...stored };
     const now = new Date();
     const info = isObject(body.server) ? body.server : {};
     const players = [...new Set(list(body.players, 1000).map(parseId).filter(Boolean))].slice(0, 700);
     const closing = bool(info.closing);
-    const configHash = clip(body.configHash, 128);
+    const configHash = clip(body.configHash, MAX_CONFIG_HASH);
     const config = isObject(body.config) ? records.cleanConfig(body.config) : null;
     const uptime = Math.round(Math.min(Math.max(Number(info.uptime) || 0, 0), 1e9));
     const server = {
@@ -210,7 +275,7 @@ function createGameRouter(limiters, { unconnected = createCache(10_000), keyHash
       // Kept from the first heartbeat, as games count their uptime a little slow
       startedAt: experience.servers?.find((known) => known.jobId === jobId)?.startedAt ?? new Date(now.getTime() - uptime * 1000),
       version: clip(info.version, 32) || req.srx.version,
-      players,
+      players: players.slice(0, Math.floor(MAX_PLAYER_IDS / ((experience.servers?.length ?? 0) + 1))),
       configHash,
       lastSeen: now,
     };
@@ -233,8 +298,9 @@ function createGameRouter(limiters, { unconnected = createCache(10_000), keyHash
         ...records.configIndex(config),
       });
     }
-    // This server's entry is replaced (or removed when it's closing), and servers that stopped checking in are dropped
-    const cutoff = new Date(now.getTime() - records.SERVER_TIMEOUT);
+    // This server's entry is replaced (or removed when it's closing). Servers that stopped checking in are dropped once
+    // they've been gone for so long that the insights wouldn't count that time any more.
+    const cutoff = new Date(now.getTime() - insights.MAX_GAP);
     const others = {
       $filter: {
         input: { $ifNull: ['$servers', []] },
@@ -253,15 +319,23 @@ function createGameRouter(limiters, { unconnected = createCache(10_000), keyHash
     const upserts = staff.filter(records.isStaffEntry).length;
     const deferred = upserts && takeRows(req, upserts) ? upserts : 0;
     const { full } = await records.saveStaff(universeId, deferred ? staff.filter((entry) => !records.isStaffEntry(entry)) : staff, [], now, { outdated });
+    insights.recordHeartbeat(experience, server, {
+      others: otherServers,
+      staff: staff.filter((entry) => entry.isStaff).map((entry) => entry.userId),
+      closing,
+      now,
+    });
 
-    const activeServers = otherServers.length + (closing ? 0 : 1);
+    connection.running = otherServers.length + (closing ? 0 : 1);
+    connection.stored = (experience.servers?.length ?? 0) + 1;
+    connection.places = places.length;
     res.json({
       ok: true,
       experience: { universeId, name: experience.name ?? '' },
       configNeeded: configWanted && !config,
       pendingActions: await SrxAction.countDocuments(records.claimableFilter(universeId, now, req.srx.version)),
-      heartbeatAfter: heartbeatAfter(activeServers),
-      pollAfter: pollAfter(activeServers),
+      heartbeatAfter: heartbeatAfter(connection.running),
+      pollAfter: pollAfter(connection.running),
       web: { url: `${getBaseUrl() || `${req.protocol}://${req.get('host')}`}/srx` },
       // Game servers only send logs to panels that say they take them: older copies answer /logs with errors or 429s
       logs: true,
@@ -269,20 +343,21 @@ function createGameRouter(limiters, { unconnected = createCache(10_000), keyHash
     });
   });
 
-  router.post('/staff', limit(limiters.gameWrite), json, requireObject, async (req, res) => {
+  router.post('/staff', limit(limiters.gameWrite), staffJson, requireObject, async (req, res) => {
     const { experience, universeId, jobId, placeId } = req.srx;
     const staff = records.cleanStaffList(req.body.staff, MAX_STAFF);
     const removed = [...new Set(list(req.body.removed, MAX_REMOVED).map(parseId).filter(Boolean))];
     const retryAfter = takeRows(req, staff.filter(records.isStaffEntry).length);
     if (retryAfter) return sendRateLimited(res, retryAfter);
+    const stored = await SrxExperience.findOne({ _id: experience._id }, { configHash: 1, placeVersions: 1, servers: { $elemMatch: { jobId } } }).lean();
     // A server that hasn't checked in (lately) could be an outdated one: its next heartbeat has all of its staff
-    const server = experience.servers?.find((known) => known.jobId === jobId) ?? { placeId, startedAt: new Date(0) };
-    const outdated = server.configHash !== experience.configHash && records.isOutdated(experience.placeVersions ?? [], server);
+    const server = stored?.servers?.[0] ?? { placeId, startedAt: new Date(0) };
+    const outdated = server.configHash !== stored?.configHash && records.isOutdated(stored?.placeVersions ?? [], server);
     const { full } = await records.saveStaff(universeId, staff, removed, new Date(), { outdated });
     res.json({ ok: true, ...staffLimits(req, { staff: req.body.staff, removed: req.body.removed, full }) });
   });
 
-  router.post('/infractions', limit(limiters.gameWrite), json, requireObject, async (req, res) => {
+  router.post('/infractions', limit(limiters.gameWrite), historyJson, requireObject, async (req, res) => {
     const { universeId } = req.srx;
     const { events } = req.body;
     if (!Array.isArray(events)) return badRequest(res, 'events must be a list.');
@@ -311,23 +386,23 @@ function createGameRouter(limiters, { unconnected = createCache(10_000), keyHash
     if (processed < events.length) {
       const skippedItems = eventRows.slice(processed).reduce((total, writes) => total + writes.length, 0);
       Object.assign(answer, { processedEvents: processed, skippedEvents: events.length - processed, skippedItems });
-      rowIncident(req, BATCH_LIMIT, { processedEvents: processed, skippedEvents: events.length - processed, skippedItems });
+      limitIncident(req, BATCH_LIMIT, { processedEvents: processed, skippedEvents: events.length - processed, skippedItems });
     }
     if (written.full) {
       answer.storageFull = true;
-      rowIncident(req, STORED_LIMIT, { rows: 'infractions', limit: records.MAX_STORED.infractions });
+      limitIncident(req, STORED_LIMIT, { rows: 'infractions', limit: records.MAX_STORED.infractions });
     }
     res.json(answer);
   });
 
   // Claims actions for this server. They have to be acknowledged within the lease, or other servers can claim them.
-  router.get('/actions', limit(limiters.gamePoll), async (req, res) => {
-    const { experience, universeId, jobId } = req.srx;
+  router.get('/actions', limit(limiters.gamePoll), takePlace(polls, ofAccount, tooManyAtOnce), async (req, res) => {
+    const { connection, universeId, jobId } = req.srx;
     const now = new Date();
     const requested = parseInteger(req.query.limit, -1e9, 1e9);
     const count = requested === null ? 10 : Math.min(25, Math.max(1, requested));
     const actions = await records.claimActions(universeId, jobId, count, now, req.srx.version);
-    res.json({ actions: actions.map(records.gameAction), pollAfter: pollAfter(records.freshServers(experience, now.getTime()).length) });
+    res.json({ actions: actions.map(records.gameAction), pollAfter: pollAfter(connection.running) });
   });
 
   router.post('/actions/:id/ack', limit(limiters.gameWrite), json, requireObject, async (req, res) => {
@@ -350,7 +425,7 @@ function createGameRouter(limiters, { unconnected = createCache(10_000), keyHash
     // A lookup's infractions count against the row allowances too, but the acknowledgement goes through either way
     if (ok && lookup && action.targetId && !takeRows(req, lookup.infractions.length)) {
       const { full } = await unlessDown(records.saveInfractions(universeId, action.targetId, lookup.infractions, now), {});
-      if (full) rowIncident(req, STORED_LIMIT, { rows: 'infractions', limit: records.MAX_STORED.infractions });
+      if (full) limitIncident(req, STORED_LIMIT, { rows: 'infractions', limit: records.MAX_STORED.infractions });
     }
     res.json({ ok: true });
   });
@@ -387,6 +462,7 @@ function createGameRouter(limiters, { unconnected = createCache(10_000), keyHash
         details: { remote, action, windowSeconds: parseInteger(incident.windowSeconds, 0, DAY_SECONDS), kicked },
         raise: { kicked },
       });
+      insights.recordSpam(universeId, jobId, lastAt);
     }
     res.json({ ok: true });
   });
@@ -394,7 +470,7 @@ function createGameRouter(limiters, { unconnected = createCache(10_000), keyHash
   // What SRX logs in the game: its own messages, moderation, help tickets, joins and leaves, and chat. Entries are taken
   // in order while the log row allowances have room for them (invalid ones cost nothing). Past them, the answer says how
   // many were handled and when to send the rest: a 429 would hold up all of the server's requests, web actions included.
-  router.post('/logs', limit(limiters.gameWrite), json, requireObject, async (req, res) => {
+  router.post('/logs', limit(limiters.gameWrite), historyJson, requireObject, async (req, res) => {
     const { universeId, jobId, placeId } = req.srx;
     const { logs: sent } = req.body;
     if (!Array.isArray(sent)) return badRequest(res, 'logs must be a list.');
@@ -422,7 +498,7 @@ function createGameRouter(limiters, { unconnected = createCache(10_000), keyHash
       const waiting = entries.slice(processed).filter(Boolean).length;
       answer.processedLogs = processed;
       answer.logsRetryAfter = Math.max(...buckets.map(([limiter, key]) => limiter.waitFor(key, waiting, now)));
-      rowIncident(req, tightest.limiter.name, { logs: sent.length, processedLogs: processed });
+      limitIncident(req, tightest.limiter.name, { logs: sent.length, processedLogs: processed });
     }
     res.json(answer);
   });
@@ -432,7 +508,7 @@ function createGameRouter(limiters, { unconnected = createCache(10_000), keyHash
   router.use((err, req, res, next) => {
     if (err.type === 'entity.parse.failed') return badRequest(res, 'The request body is not valid JSON.');
     if (err.type === 'entity.too.large') {
-      return res.status(413).json({ error: 'too_large', message: `The request body is too big. It can be up to ${BODY_LIMIT}.` });
+      return res.status(413).json({ error: 'too_large', message: `The request body is too big. It can be up to ${BODY_LIMIT / 1024}kb.` });
     }
     if (err.status && err.status < 500) return res.status(err.status).json({ error: 'bad_request', message: err.message });
     console.error('SRX game API error:', err);
@@ -477,19 +553,27 @@ function reportedTime(value, now, fallback = new Date(now)) {
   return time >= now - DAY_SECONDS * 1000 && time <= now ? new Date(time) : fallback;
 }
 
-// What a game server sent back with an acknowledgement, kept small: text cut to 500 characters, 3 levels, 30 items
-function cleanResult(value, depth = 0) {
-  if (typeof value === 'string') return clip(value, 500, { multiline: true });
+// What a game server sent back with an acknowledgement, kept small: text cut to 500 characters, 3 levels, 30 items in each, and
+// about MAX_RESULT characters altogether (`room` has what's left of them)
+function cleanResult(value, depth = 0, room = { left: MAX_RESULT }) {
+  if (room.left <= 0) return null;
+  if (typeof value === 'string') {
+    const text = clip(value, Math.min(500, room.left), { multiline: true });
+    room.left -= text.length;
+    return text;
+  }
+  room.left -= 8;
   if (typeof value === 'number') return Number.isFinite(value) ? value : null;
   if (typeof value === 'boolean' || value == null) return value ?? null;
   if (depth >= 3) return null;
-  if (Array.isArray(value)) return value.slice(0, 30).map((item) => cleanResult(item, depth + 1));
+  if (Array.isArray(value)) return value.slice(0, 30).map((item) => cleanResult(item, depth + 1, room));
   if (!isObject(value)) return null;
+  const fields = Object.entries(value).filter(([key]) => /^[A-Za-z0-9_]{1,40}$/.test(key));
   return Object.fromEntries(
-    Object.entries(value)
-      .filter(([key]) => /^[A-Za-z0-9_]{1,40}$/.test(key))
-      .slice(0, 30)
-      .map(([key, item]) => [key, cleanResult(item, depth + 1)])
+    fields.slice(0, 30).map(([key, item]) => {
+      room.left -= key.length;
+      return [key, cleanResult(item, depth + 1, room)];
+    })
   );
 }
 

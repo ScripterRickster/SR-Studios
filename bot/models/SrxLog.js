@@ -29,6 +29,8 @@ const logSchema = new mongoose.Schema({
   error: String,
   source: String,
   details: mongoose.Schema.Types.Mixed,
+  // For requests for help: when staff took it, so the insights count that once
+  answeredAt: Date,
   // The game server that sent it. Unset for actions taken on the web panel.
   jobId: String,
   placeId: Number,

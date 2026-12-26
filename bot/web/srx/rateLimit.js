@@ -4,6 +4,8 @@ const { hashIp } = require('./crypto');
 const { getLinkedDiscordId } = require('./access');
 
 const MINUTE = 60 * 1000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
 const SWEEP_INTERVAL = MINUTE;
 // Keys each limiter keeps track of. Past this, the oldest are forgotten.
 const MAX_KEYS = 50_000;
@@ -43,6 +45,8 @@ class Limiter {
   // How many seconds until `key` has `cost` left, or 0 when it has it now. Nothing is used up. A cost above the limit
   // needs a full bucket.
   waitFor(key, cost = 1, now = Date.now()) {
+    // One that isn't a number would make the bucket's tokens NaN, which nothing is ever over
+    if (!(cost >= 0)) throw new TypeError(`${this.name}: the cost has to be a number`);
     const needed = Math.min(cost, this.limit);
     const { tokens } = this.bucket(key, now);
     return tokens >= needed ? 0 : Math.max(1, Math.ceil((needed - tokens) / this.rate / 1000));
@@ -54,6 +58,12 @@ class Limiter {
     const retryAfter = this.waitFor(key, cost, now);
     if (!retryAfter) this.buckets.get(key).tokens -= Math.min(cost, this.limit);
     return retryAfter;
+  }
+
+  // Uses up `cost` for `key` that's only known once it's too late to refuse it. When there's less left, `key` has to wait
+  // until it's paid off.
+  charge(key, cost, now = Date.now()) {
+    this.bucket(key, now).tokens -= cost;
   }
 
   // How many whole requests (or rows) `key` has left. Nothing is used up.
@@ -117,6 +127,19 @@ function createLimiters() {
     public: new Limiter('srx-public', 60, MINUTE),
     webRead: new Limiter('srx-web-read', 120, MINUTE),
     webWrite: new Limiter('srx-web-write', 15, MINUTE),
+    // Insights are worked out from an experience's history, so how many days of it someone can have read is limited (every
+    // range of 4 experiences). In between, they're remembered.
+    webInsights: new Limiter('srx-web-insights', 2500, 10 * MINUTE),
+    // How many seconds someone can keep the database with the history busy for, with what can take it a while: insights,
+    // searching logs, and bans and totals from the records of big experiences
+    webHeavy: new Limiter('srx-web-heavy', 240, 10 * MINUTE),
+    // Exports read all of the history, and ones that take minutes count as one for each. Imports come in many pieces, so
+    // the rows in them are limited too: for each person, which is enough for all an experience can have, and for everyone
+    // together, which is about 2 GB a day at most.
+    webExport: new Limiter('srx-web-export', 10, HOUR),
+    webImport: new Limiter('srx-web-import', 120, MINUTE),
+    webImportRows: new Limiter('srx-web-import-rows', 400_000, DAY),
+    webImportRowsAll: new Limiter('srx-web-import-rows-all', 1_000_000, DAY),
     // Failed connection key checks, keyed by address and the universe the request claims to be from (see gameApi.js).
     // Once a key is blocked, failing requests are cut short; the right key always gets through. Requests that don't say
     // which universe they're from share one bucket per address, which allows more failures as all of the address's
@@ -128,6 +151,8 @@ function createLimiters() {
     gamePoll: new Limiter('srx-game-poll', 20, MINUTE),
     gameWrite: new Limiter('srx-game-write', 120, MINUTE),
     gameUniverse: new Limiter('srx-game-universe', 1200, MINUTE),
+    // Bytes in the requests of an account's experiences. Even the biggest games send a fraction of it.
+    gameBytes: new Limiter('srx-game-bytes', 40_000_000, MINUTE),
     // Rows game servers write (infractions and staff records), for each experience and for all of them together. Each
     // request is capped well below these (see gameApi.js), so one request never needs more than they hold.
     gameRows: new Limiter('srx-game-rows', 3000, MINUTE),
@@ -334,10 +359,10 @@ function sendRateLimited(res, retryAfter, { page = false } = {}) {
   res.status(429).json({ error: 'rate_limited', message, retryAfter });
 }
 
-// Takes a request from `key`'s allowance on `limiter`. When it's used up, answers with 429, records an incident (`incident`
-// says who and where) and returns true.
-function isRateLimited(req, res, limiter, key, incident, options) {
-  const retryAfter = limiter.take(key);
+// Takes a request (or its `cost`) from `key`'s allowance on `limiter`. When it's used up, answers with 429, records an
+// incident (`incident` says who and where) and returns true.
+function isRateLimited(req, res, limiter, key, incident, { cost = 1, ...options } = {}) {
+  const retryAfter = limiter.take(key, Date.now(), cost);
   if (!retryAfter) return false;
   sendRateLimited(res, retryAfter, options);
   recordIncident({ ...incident, limiter: limiter.name, key, route: routeLabel(req), ipHash: hashIp(req.ip) });

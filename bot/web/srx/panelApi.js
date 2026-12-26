@@ -1,24 +1,28 @@
 const crypto = require('node:crypto');
-const express = require('express');
 const SrxExperience = require('../../models/SrxExperience');
 const SrxStaff = require('../../models/SrxStaff');
 const SrxInfraction = require('../../models/SrxInfraction');
 const SrxAction = require('../../models/SrxAction');
 const SrxIncident = require('../../models/SrxIncident');
-const { usesArchive, isDown, reportDown, unlessDown } = require('../../db');
+const { usesArchive, isDown, isTooSlow, reportDown, unlessDown } = require('../../db');
 const { fromOtherSite, getSession } = require('../auth');
 const access = require('./access');
 const records = require('./records');
 const logs = require('./logs');
 const openCloud = require('./openCloud');
 const webAccess = require('./webAccess');
+const insights = require('./insights');
+const transfer = require('./transfer');
 const { getSrxSession, isSiteOwner, isBrowserRateLimited } = require('./auth');
+const { isRateLimited, sendRateLimited, recordIncident, routeLabel, takeAll } = require('./rateLimit');
+const { Gate, createRouter, whenOver, takePlace, jsonBody, READ_BODY } = require('./gate');
 const {
   generateConnectionKey,
   hashConnectionKey,
   connectionKeyPrefix,
   encryptSecret,
   isEncryptionConfigured,
+  hashIp,
 } = require('./crypto');
 const {
   RequestError,
@@ -34,18 +38,45 @@ const {
   escapeRegExp,
 } = require('./validate');
 
-const BODY_LIMIT = '32kb';
+const MB = 1_000_000;
+const MINUTE = 60 * 1000;
+const BODY_LIMIT = 32 * 1024;
+// Backups are imported in pieces, which are bigger than anything else sent here and can take a while on slow connections
+const IMPORT_BODY_LIMIT = 1024 * 1024;
+const IMPORT_DEADLINE = 2 * MINUTE;
+// How much of a backup counts as one of its rows at least, so a few big ones are limited like many small ones
+const IMPORT_ROW_SIZE = 2048;
 const BANS_PAGE = 50;
+// How long the database can take to work out bans from the SRX records, in ms
+const MAX_BANS_TIME = 20 * 1000;
 const MAX_QUEUED = 200;
 const MAX_INFRACTIONS = 200;
 const ACTION_TYPES = records.WEB_ACTIONS;
 const INCIDENT_SOURCES = ['web', 'web-login', 'game-api', 'game-auth', 'game-remote'];
 const LIMITER_NAME = /^[a-z0-9-]{1,40}$/;
+// Incidents for people whose requests there was no room for because of their others
+const BUSY_LIMIT = 'srx-web-busy';
 const OBJECT_ID = /^[a-f0-9]{24}$/;
 const TURNED_OFF = 'The owner of this website turned the SRX Web Panel off for this experience.';
 const OPEN_CLOUD_KEY = /^[A-Za-z0-9+/=._-]{20,4000}$/;
 const GUID = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/i;
 const NO_OPEN_CLOUD = { bans: false, datastores: false, messaging: false };
+// What's loaded of an experience for every request about it. Its servers and what its commands take can be a lot, so only
+// what shows them loads them.
+const EXPERIENCE_FIELDS = [
+  ...['universeId', 'name', 'rootPlaceId', 'creator', 'connectedBy', 'connectedAt', 'keyPrefix', 'version', 'lastHeartbeatAt', 'configUpdatedAt', 'openCloud'],
+  ...['actions', 'ranks', 'rankBinds', 'saveRanks', 'manageInfractionRank', 'defaultTheme', 'datastoreName', 'excludeAltsInBans'].map((field) => `config.${field}`),
+  ...['name', 'level', 'lockToRank', 'crossServer'].map((field) => `config.commands.${field}`),
+].join(' ');
+const OVERVIEW_FIELDS = [
+  ...['jobId', 'placeId', 'playerCount', 'maxPlayers', 'privateServer', 'version', 'uptime', 'lastSeen'].map((field) => `servers.${field}`),
+  'config.commands',
+].join(' ');
+// Working out the insights of a busy experience takes a while, so they're a few minutes old at most
+const INSIGHTS_TTL = 5 * MINUTE;
+// Staff members of an experience looked at for its Insights page
+const MAX_MEMBERS = 1000;
+const MEMBER_FIELDS = { _id: 0, userId: 1, username: 1, displayName: 1, rankName: 1, rankColour: 1, lastSeenAt: 1 };
 const VERBS = {
   ban: 'ban players',
   unban: 'unban players',
@@ -65,6 +96,7 @@ const DEDICATED_COMMANDS = ['ban', 'unban', 'kick', 'warn', 'setrank'];
 const MAX_ARG = 400;
 
 const iso = (date) => (date ? new Date(date).toISOString() : null);
+const busy = () => new RequestError(429, 'busy', 'The website is busy right now. Please try again in a moment.');
 const notFound = () =>
   new RequestError(404, 'not_found', "This experience isn't connected to the SRX Web Panel, or you can't use the panel for it.");
 // Lookups that fail only take away extra details, like avatars
@@ -124,6 +156,12 @@ function runnableCommand({ experience, permissions }, name) {
   if (!command.crossServer) throw badRequest(`${command.name} isn't a cross-server command, so it can't be run from the web panel.`);
   if (!permissions.commands.includes(command.name)) throw new RequestError(403, 'forbidden', `Your rank can't run ${command.name} in this experience.`);
   return command;
+}
+
+// A command with its parameters, which aren't loaded with the experience
+async function withParams(universeId, command) {
+  const found = await SrxExperience.findOne({ universeId, 'config.commands.name': command.name }, { 'config.commands.$': 1 }).lean();
+  return { ...command, params: found?.config?.commands?.[0]?.params ?? [] };
 }
 
 // The arguments of a command, checked like in-game: only its parameters, the required ones given, text of up to 400
@@ -272,7 +310,7 @@ async function srxBans(experience, cursor) {
     { $limit: BANS_PAGE + 1 },
   ]);
   // Azure DocumentDB always sorts in memory, so only MongoDB is asked to spill big sorts to disk
-  const rows = await (usesArchive ? bans : bans.allowDiskUse(true));
+  const rows = await bans.option({ maxTimeMS: MAX_BANS_TIME, ...(usesArchive ? {} : { allowDiskUse: true }) });
   return {
     source: 'srx',
     bans: await addBanNames(rows.slice(0, BANS_PAGE).map((row) => mirrorBan(row.latest))),
@@ -317,8 +355,9 @@ async function infractionsFor(experience, userId) {
   const apiKey = experience.openCloud?.permissions?.datastores && dataStore ? openCloud.openCloudKey(experience) : null;
   if (apiKey) {
     try {
-      const value = await openCloud.getDataStoreEntry(apiKey, experience.universeId, dataStore, 'USERINFRACTIONS', String(userId));
-      await records.saveInfractions(experience.universeId, userId, records.parseDataStoreInfractions(value), new Date());
+      // Not kept in a variable, so what may be a lot is gone while they're saved
+      const saved = records.parseDataStoreInfractions(await openCloud.getDataStoreEntry(apiKey, experience.universeId, dataStore, 'USERINFRACTIONS', String(userId)));
+      await records.saveInfractions(experience.universeId, userId, saved, new Date());
       infractionSource = 'datastore';
     } catch (err) {
       console.error(`SRX Web Panel: reading infractions in ${experience.universeId} through Open Cloud failed:`, err.message);
@@ -488,6 +527,48 @@ function listedJson({ experience, block }, icons, now) {
   };
 }
 
+// Insights as the panel gets them, with the names and pictures of the people in them. What each staff member did is only
+// for people who can change ranks, and everyone who's staff now is listed, whether they did anything or not. Spam reports
+// are only for the owner, like on the Logs page.
+async function insightsJson({ universeId, creator }, data, permissions) {
+  const showStaff = permissions.setRank;
+  const ownerId = creator?.type === 'User' ? creator.id : null;
+  const members = showStaff ? await SrxStaff.find({ universeId, isStaff: true }, MEMBER_FIELDS).sort({ rankId: -1 }).limit(MAX_MEMBERS).lean() : [];
+  const byId = new Map(members.map((member) => [member.userId, member]));
+  const active = new Set(data.staff.map((row) => row.userId));
+  const inactive = members.filter((member) => !active.has(member.userId)).map(({ userId }) => ({ userId, minutes: 0, commands: 0, actions: {} }));
+  const rows = showStaff ? insights.mostActive([...data.staff, ...inactive]) : [];
+  const people = [...data.infractions.top.map((player) => player.userId), ...rows.map((row) => row.userId)];
+  const [users, avatars] = await Promise.all([
+    orEmpty(access.getUsers(people.filter((userId) => !byId.has(userId)))),
+    orEmpty(access.getAvatars(people)),
+  ]);
+  const person = (userId) => ({
+    userId,
+    username: (byId.get(userId) ?? users.get(userId))?.username ?? null,
+    displayName: (byId.get(userId) ?? users.get(userId))?.displayName ?? null,
+    avatarUrl: avatars.get(userId) ?? null,
+  });
+  return {
+    ...data,
+    infractions: { ...data.infractions, top: data.infractions.top.map((player) => ({ ...player, ...person(player.userId) })) },
+    security: { ...data.security, spam: permissions.manageConnection ? data.security.spam : null },
+    staff: showStaff
+      ? rows.map((row) => {
+          const member = byId.get(row.userId);
+          return {
+            ...row,
+            ...person(row.userId),
+            // Null for people who aren't staff any more. Owners who only use the web panel aren't on the staff list.
+            rankName: member?.rankName ?? (row.userId === ownerId ? access.OWNER_RANK.name : null),
+            rankColour: member?.rankColour ?? null,
+            lastSeenAt: iso(member?.lastSeenAt),
+          };
+        })
+      : null,
+  };
+}
+
 // The filters of an experience's Logs page: ?category=&level=&q=&userId=&jobId=&before=&limit=. Categories the viewer
 // can't see (`visible` are the ones they can) are left out without a word.
 function logFilters(query, visible) {
@@ -520,9 +601,66 @@ function logFilters(query, visible) {
 }
 
 // The browser API of the SRX Web Panel (section 4 of the SRX Web Panel spec), for /api/srx. `unconnected` and
-// `keyHashes` are the game API's caches of universes that aren't connected and of connection key hashes.
-function createPanelRouter(limiters, { unconnected, keyHashes } = {}) {
-  const router = express.Router();
+// `connections` are the game API's caches of universes that aren't connected and of ones that are.
+function createPanelRouter(limiters, { unconnected, connections } = {}) {
+  const router = createRouter();
+  const insightsCache = access.createCache(300);
+  // Requests are handled a few at a time for each person (the panel itself only sends a few), and so is what takes a lot of
+  // memory or time. Bodies are counted in bytes, by how much memory they need while they come in and are handled.
+  const requests = new Gate(100, { each: 8, waiting: 600, waitingEach: 40 });
+  const bodies = { arriving: new Gate(4 * MB, { each: MB / 2 }), handling: new Gate(8 * MB, { each: 2 * MB, waiting: Infinity }) };
+  const imports = {
+    arriving: new Gate(4 * IMPORT_BODY_LIMIT, { each: IMPORT_BODY_LIMIT, waitingEach: 2 * IMPORT_BODY_LIMIT }),
+    handling: new Gate(READ_BODY * IMPORT_BODY_LIMIT, { waiting: Infinity }),
+  };
+  const listing = new Gate(6, { each: 1, waiting: 100, waitingEach: 8 });
+  const bigPages = new Gate(6, { each: 2, waiting: 100, waitingEach: 8 });
+  const readingLogs = new Gate(4, { each: 2, waiting: 60, waitingEach: 8 });
+  const exporting = new Gate(4, { each: 1, waiting: 20, waitingEach: 4 });
+  // These can keep the database busy for a while, so they're by experience
+  const computing = new Gate(3, { each: 1, waiting: 40, waitingEach: 10 });
+  const searching = new Gate(3, { each: 1, waiting: 60, waitingEach: 10 });
+
+  // Does `work` once `gate` has room for `key`'s
+  async function through(gate, key, work) {
+    const leave = await gate.enter(key);
+    if (!leave) throw busy();
+    try {
+      return await work();
+    } finally {
+      leave();
+    }
+  }
+
+  // The same for what can keep the database with the history busy for a while. The time it takes counts for the person who
+  // asked for it, once isOverTime let them.
+  const timed = (gate, { user, experience }, work) =>
+    through(gate, experience.universeId, async () => {
+      const started = Date.now();
+      try {
+        return await work();
+      } finally {
+        limiters.webHeavy.charge(String(user.userId), (Date.now() - started) / 1000);
+      }
+    });
+  const isOverTime = (req, res) => isRateLimited(req, res, limiters.webHeavy, String(res.locals.user.userId), webIncident(res.locals), { cost: 0 });
+
+  const who = (req) => getSrxSession(req)?.robloxId ?? hashIp(req.ip);
+  const refuseBusy = (req, res, gate) => {
+    if (gate.isCrowdedBy(who(req))) {
+      const session = getSrxSession(req);
+      recordIncident({
+        source: 'web',
+        limiter: BUSY_LIMIT,
+        key: who(req),
+        route: routeLabel(req),
+        robloxId: session?.robloxId,
+        robloxUsername: session?.username,
+        ipHash: hashIp(req.ip),
+      });
+    }
+    res.set('Retry-After', '5').status(429).json({ error: busy().code, message: busy().message, retryAfter: 5 });
+  };
 
   router.use((req, res, next) => {
     res.set('Cache-Control', 'no-store');
@@ -530,9 +668,12 @@ function createPanelRouter(limiters, { unconnected, keyHashes } = {}) {
     if (!['GET', 'HEAD'].includes(req.method) && fromOtherSite(req)) {
       return res.status(403).json({ error: 'forbidden', message: 'Changes can only be made on the website itself.' });
     }
-    if (!isBrowserRateLimited(req, res, limiters)) next();
+    next();
   });
-  router.use(express.json({ limit: BODY_LIMIT }));
+  const limitedBy = (limiter) => (req, res, next) => {
+    if (!isBrowserRateLimited(req, res, limiters, undefined, limiter)) next();
+  };
+  const inTurn = takePlace(requests, who, refuseBusy);
 
   function requireUser(req, res, next) {
     const session = getSrxSession(req);
@@ -544,7 +685,7 @@ function createPanelRouter(limiters, { unconnected, keyHashes } = {}) {
   // Loads the experience in the URL, for people who can use the panel for it
   async function loadExperience(req, res, next) {
     const universeId = parseId(req.params.universeId);
-    const experience = universeId && (await SrxExperience.findOne({ universeId }).lean());
+    const experience = universeId && (await SrxExperience.findOne({ universeId }).select(EXPERIENCE_FIELDS).lean());
     if (!experience) throw notFound();
     const { rank, staff } = await access.resolveAccess(experience, res.locals.user);
     // The same answer as for experiences that aren't connected, so people can't tell which ones are
@@ -572,6 +713,53 @@ function createPanelRouter(limiters, { unconnected, keyHashes } = {}) {
     });
   }
   const experienceRoute = [requireUser, loadExperience, requireTurnedOn];
+
+  // Who went over a limit of their own, for the incident
+  const webIncident = ({ user, experience }) => ({
+    source: 'web',
+    robloxId: user.userId,
+    robloxUsername: user.username,
+    universeId: experience.universeId,
+    experienceName: experience.name,
+  });
+
+  // Imports a piece of a backup of the experience: { importId, universeId, exportedAt, kind, items }. The browser sends
+  // them one after the other. They're bigger than anything else sent here, so they're only read for the experience's owner.
+  router.post(
+    '/experiences/:universeId/import',
+    limitedBy(limiters.webImport),
+    inTurn,
+    experienceRoute,
+    requireOwner,
+    jsonBody({ limit: IMPORT_BODY_LIMIT, ...imports, keyOf: who, refuse: refuseBusy, deadline: IMPORT_DEADLINE }),
+    async (req, res) => {
+      const { experience, user } = res.locals;
+      const { universeId } = experience;
+      const now = Date.now();
+      const piece = transfer.readPiece(req.body, universeId, now);
+      const rows = Math.max(piece.items.length, Math.ceil(req.bodySize / IMPORT_ROW_SIZE));
+      const short = takeAll([[limiters.webImportRows, String(user.userId)], [limiters.webImportRowsAll, 'all']], rows);
+      if (short) {
+        sendRateLimited(res, short.retryAfter);
+        recordIncident({
+          ...webIncident(res.locals),
+          limiter: short.limiter.name,
+          key: String(user.userId),
+          route: routeLabel(req),
+          ipHash: hashIp(req.ip),
+          details: { rows },
+        });
+        return;
+      }
+      const result = await transfer.importPiece(universeId, user, piece, now);
+      if (result.added) insightsCache.deleteWhere((key) => key.startsWith(`${universeId}:`));
+      res.json(result);
+    }
+  );
+
+  // Everything else. Only people who are logged in have something to send (the website owner may only be with Discord).
+  const json = jsonBody({ limit: BODY_LIMIT, ...bodies, keyOf: who, refuse: refuseBusy });
+  router.use(limitedBy(null), inTurn, (req, res, next) => (getSrxSession(req) ?? getSession(req) ? json(req, res, next) : next()));
 
   // The website owner's list of experiences. They can't open or moderate them, unless they could anyway.
   async function requireSiteOwner(req, res, next) {
@@ -619,28 +807,24 @@ function createPanelRouter(limiters, { unconnected, keyHashes } = {}) {
 
   router.get('/experiences', requireUser, async (req, res) => {
     const { user } = res.locals;
-    const { usable, partial, groupRoles, ownedGroups } = await access.findPanelExperiences(user);
+    const describe = (experience, rank) => ({
+      universeId: experience.universeId,
+      name: experience.name ?? '',
+      role: rank.owner ? 'owner' : 'staff',
+      rankId: rank.id,
+      rankName: rank.name,
+      rankColour: rank.colour ?? null,
+      online: onlineSummary(experience, Date.now()),
+      lastHeartbeatAt: iso(experience.lastHeartbeatAt),
+    });
+    const { usable, partial, groupRoles, ownedGroups } = await through(listing, user.userId, () => access.findPanelExperiences(user, describe));
     const connectable = await access.findConnectableExperiences(user, ownedGroups, groupRoles);
     const turnedOff = await webAccess.turnedOffIds();
-    const icons = await orEmpty(
-      access.getGameIcons([...usable.map(({ experience }) => experience.universeId), ...connectable.games.map((game) => game.universeId)])
-    );
-    const now = Date.now();
+    const icons = await orEmpty(access.getGameIcons([...usable, ...connectable.games].map((game) => game.universeId)));
     res.json({
       connected: usable
-        .sort((a, b) => String(a.experience.name).localeCompare(String(b.experience.name)))
-        .map(({ experience, rank }) => ({
-          universeId: experience.universeId,
-          name: experience.name ?? '',
-          iconUrl: icons.get(experience.universeId) ?? null,
-          role: rank.owner ? 'owner' : 'staff',
-          rankId: rank.id,
-          rankName: rank.name,
-          rankColour: rank.colour ?? null,
-          online: onlineSummary(experience, now),
-          lastHeartbeatAt: iso(experience.lastHeartbeatAt),
-          turnedOff: turnedOff.has(experience.universeId),
-        })),
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map((item) => ({ ...item, iconUrl: icons.get(item.universeId) ?? null, turnedOff: turnedOff.has(item.universeId) })),
       connectable: connectable.games.map((game) => ({
         universeId: game.universeId,
         name: game.name,
@@ -686,7 +870,7 @@ function createPanelRouter(limiters, { unconnected, keyHashes } = {}) {
     }
     // Its game servers may have been told it isn't connected a moment ago (or had a key from an earlier connection)
     unconnected?.delete(universeId);
-    keyHashes?.delete(universeId);
+    connections?.delete(universeId);
     console.log(`SRX Web Panel: ${user.username} connected experience ${universeId}`);
     const icons = await orEmpty(access.getGameIcons([universeId]));
     res.status(201).json({
@@ -705,67 +889,67 @@ function createPanelRouter(limiters, { unconnected, keyHashes } = {}) {
   });
 
   router.get('/experiences/:universeId', experienceRoute, async (req, res) => {
-    const { rank, staff, permissions } = res.locals;
+    const { rank, staff, permissions, user } = res.locals;
     const experience = await refreshDetails(res.locals.experience);
     const { universeId } = experience;
-    const servers = records.freshServers(experience);
-    const playerIds = [...new Set(servers.flatMap((server) => server.players ?? []))];
-    const staffOnline = playerIds.length
-      ? await SrxStaff.find({ universeId, userId: { $in: playerIds } }).sort({ rankId: -1 }).limit(100).lean()
-      : [];
+    const staffOnline = await records.findStaffOnline(universeId);
     const [icons, avatars, theme] = await Promise.all([
       orEmpty(access.getGameIcons([universeId])),
       orEmpty(access.getAvatars(staffOnline.map((member) => member.userId))),
       themeFor(experience, staff),
     ]);
 
-    res.json({
-      experience: {
-        universeId,
-        name: experience.name ?? '',
-        iconUrl: icons.get(universeId) ?? null,
-        creator: creatorJson(experience.creator),
-        version: experience.version ?? null,
-        servers: servers.map((server) => ({
-          jobId: server.jobId,
-          placeId: server.placeId ?? null,
-          playerCount: server.playerCount ?? 0,
-          maxPlayers: server.maxPlayers ?? 0,
-          privateServer: Boolean(server.privateServer),
-          version: server.version ?? null,
-          uptime: server.uptime ?? 0,
-          lastSeen: iso(server.lastSeen),
-        })),
-        playerCount: servers.reduce((total, server) => total + (server.playerCount || 0), 0),
-        staffOnline: staffOnline.map((member) => ({
-          userId: member.userId,
-          username: member.username,
-          displayName: member.displayName,
-          rankName: member.rankName,
-          rankColour: member.rankColour ?? null,
-          avatarUrl: avatars.get(member.userId) ?? null,
-        })),
-        lastHeartbeatAt: iso(experience.lastHeartbeatAt),
-        connectedAt: iso(experience.connectedAt),
-        // Only the owner can replace the key, so only they need to see which one is in use
-        keyPrefix: permissions.manageConnection ? experience.keyPrefix ?? null : null,
-        openCloud: openCloudSummary(experience),
-        configured: Boolean(experience.config),
-        excludeAltsInBans: Boolean(experience.config?.excludeAltsInBans),
-        // The web action types the game can run, and what rank changes and the Commands tab need
-        actions: records.gameActions(experience),
-        saveRanks: Boolean(experience.config?.saveRanks),
-        ranks: ranksJson(experience),
-        crossServerCommands: crossServerCommandsJson(experience),
-      },
-      me: {
-        role: rank.owner ? 'owner' : 'staff',
-        rankId: rank.id,
-        rankName: rank.name,
-        rankColour: rank.colour ?? null,
-        permissions,
-      },
-      theme,
+    await through(bigPages, user.userId, async () => {
+      const found = (await SrxExperience.findOne({ universeId }).select(OVERVIEW_FIELDS).lean()) ?? {};
+      const servers = records.freshServers(found);
+      res.json({
+        experience: {
+          universeId,
+          name: experience.name ?? '',
+          iconUrl: icons.get(universeId) ?? null,
+          creator: creatorJson(experience.creator),
+          version: experience.version ?? null,
+          servers: servers.map((server) => ({
+            jobId: server.jobId,
+            placeId: server.placeId ?? null,
+            playerCount: server.playerCount ?? 0,
+            maxPlayers: server.maxPlayers ?? 0,
+            privateServer: Boolean(server.privateServer),
+            version: server.version ?? null,
+            uptime: server.uptime ?? 0,
+            lastSeen: iso(server.lastSeen),
+          })),
+          playerCount: servers.reduce((total, server) => total + (server.playerCount || 0), 0),
+          staffOnline: staffOnline.map((member) => ({
+            userId: member.userId,
+            username: member.username,
+            displayName: member.displayName,
+            rankName: member.rankName,
+            rankColour: member.rankColour ?? null,
+            avatarUrl: avatars.get(member.userId) ?? null,
+          })),
+          lastHeartbeatAt: iso(experience.lastHeartbeatAt),
+          connectedAt: iso(experience.connectedAt),
+          // Only the owner can replace the key, so only they need to see which one is in use
+          keyPrefix: permissions.manageConnection ? experience.keyPrefix ?? null : null,
+          openCloud: openCloudSummary(experience),
+          configured: Boolean(experience.config),
+          excludeAltsInBans: Boolean(experience.config?.excludeAltsInBans),
+          // The web action types the game can run, and what rank changes and the Commands tab need
+          actions: records.gameActions(experience),
+          saveRanks: Boolean(experience.config?.saveRanks),
+          ranks: ranksJson(experience),
+          crossServerCommands: crossServerCommandsJson(found),
+        },
+        me: {
+          role: rank.owner ? 'owner' : 'staff',
+          rankId: rank.id,
+          rankName: rank.name,
+          rankColour: rank.colour ?? null,
+          permissions,
+        },
+        theme,
+      });
     });
   });
 
@@ -784,7 +968,10 @@ function createPanelRouter(limiters, { unconnected, keyHashes } = {}) {
         warning = "Roblox Open Cloud couldn't be reached, so these bans come from the SRX records.";
       }
     }
-    result ??= await srxBans(experience, cursor);
+    if (!result) {
+      if (isOverTime(req, res)) return;
+      result = await timed(searching, res.locals, () => srxBans(experience, cursor));
+    }
     const pending = await SrxAction.find({
       universeId: experience.universeId,
       type: { $in: ['ban', 'unban'] },
@@ -799,19 +986,19 @@ function createPanelRouter(limiters, { unconnected, keyHashes } = {}) {
   router.get('/experiences/:universeId/users/:query', experienceRoute, async (req, res) => {
     const { experience } = res.locals;
     const user = await findUser(req.params.query);
-    const [target, avatars, ban, infractions] = await Promise.all([
+    const [target, avatars, ban, infractions, jobId] = await Promise.all([
       access.resolveAccess(experience, user).catch(() => ({ rank: null })),
       orEmpty(access.getAvatars([user.userId])),
       banStatus(experience, user.userId),
       infractionsFor(experience, user.userId),
+      records.serverOf(experience.universeId, user.userId),
     ]);
-    const server = records.freshServers(experience).find((item) => item.players?.includes(user.userId));
     res.json({
       user: { ...user, avatarUrl: avatars.get(user.userId) ?? null },
       ...ban,
       rank: target.rank ? { id: target.rank.id, name: target.rank.name, colour: target.rank.colour ?? null } : null,
       owner: Boolean(target.rank?.owner),
-      online: server ? { jobId: server.jobId } : null,
+      online: jobId ? { jobId } : null,
       infractions: infractions.infractions,
       infractionSource: infractions.infractionSource,
       ...(infractions.warning ? { warning: infractions.warning } : {}),
@@ -836,7 +1023,6 @@ function createPanelRouter(limiters, { unconnected, keyHashes } = {}) {
     await checkQueue(universeId);
 
     const now = new Date();
-    const servers = records.freshServers(experience);
     let target = null;
     let params = {};
     let warning = null;
@@ -846,7 +1032,7 @@ function createPanelRouter(limiters, { unconnected, keyHashes } = {}) {
     if (type === 'announce') {
       params = { message: cleanText(body.message, 200, 'The announcement', { required: true, multiline: true }) };
     } else if (command) {
-      const checked = await commandArgs(res.locals, command, body.args);
+      const checked = await commandArgs(res.locals, await withParams(universeId, command), body.args);
       target = checked.target;
       params = { command: command.name, args: checked.args, actorRankId: rank.id };
       shown = { args: checked.names };
@@ -952,10 +1138,11 @@ function createPanelRouter(limiters, { unconnected, keyHashes } = {}) {
     console.log(`SRX Web Panel: ${user.username} sent ${what}${target ? ` for ${target.username}` : ''} to experience ${universeId}`);
     await logs.logWebAction(action.toObject(), shown);
 
-    const inServer = Boolean(target) && servers.some((server) => server.players?.includes(target.userId));
+    const running = await records.hasServers(universeId);
+    const inServer = Boolean(target && running && (await records.serverOf(universeId, target.userId)));
     if (type === 'setRank' && !inServer && !experience.config?.saveRanks) {
       warning ??= `${target.username} isn't in a server right now, and this game doesn't save ranks (SaveRanks is off), so the change only works if they join before a game server picks it up.`;
-    } else if (!servers.length && !params.appliedViaCloud) {
+    } else if (!running && !params.appliedViaCloud) {
       warning ??= 'No game servers are running right now, so this will happen when one starts.';
     } else if ((type === 'kick' || type === 'warn') && !inServer) {
       warning ??= `${target.username} isn't in a server right now, so the ${type} will only be recorded.`;
@@ -964,12 +1151,14 @@ function createPanelRouter(limiters, { unconnected, keyHashes } = {}) {
   });
 
   router.get('/experiences/:universeId/actions', experienceRoute, async (req, res) => {
-    const { universeId } = res.locals.experience;
+    const { user, experience: { universeId } } = res.locals;
     const limit = req.query.limit === undefined ? 50 : parseInteger(req.query.limit, 1, 100);
     if (limit === null) throw badRequest('limit must be a whole number from 1 to 100.');
     await records.failExpiredLeases(universeId, new Date());
-    const actions = await SrxAction.find({ universeId }).sort({ createdAt: -1 }).limit(limit).lean();
-    res.json({ actions: actions.map(records.webAction) });
+    await through(bigPages, user.userId, async () => {
+      const actions = await SrxAction.find({ universeId }).sort({ createdAt: -1 }).limit(limit).lean();
+      res.json({ actions: actions.map(records.webAction) });
+    });
   });
 
   router.delete('/experiences/:universeId/infractions/:infractionId', experienceRoute, async (req, res) => {
@@ -979,9 +1168,14 @@ function createPanelRouter(limiters, { unconnected, keyHashes } = {}) {
   // The experience's logs, newest first. SRX's own messages and the players caught spamming its remotes are only for the
   // experience's owner.
   router.get('/experiences/:universeId/logs', experienceRoute, async (req, res) => {
-    const { experience, permissions } = res.locals;
+    const { experience, permissions, user } = res.locals;
     const visible = logs.categoriesFor(permissions.manageConnection);
-    const page = await logs.findLogs(experience.universeId, logFilters(req.query, visible));
+    const filters = logFilters(req.query, visible);
+    const read = () => logs.findLogs(experience.universeId, filters);
+    // Looking for something can mean going through all of them
+    const searches = Boolean(filters.search || filters.userId || filters.jobId);
+    if (searches && isOverTime(req, res)) return;
+    const page = await (searches ? timed(searching, res.locals, read) : through(readingLogs, user.userId, read));
     const avatars = await orEmpty(access.getAvatars(page.logs.flatMap((log) => [log.actor?.userId, log.target?.userId]).filter(Boolean)));
     const withAvatar = (user) => user && { ...user, avatarUrl: avatars.get(user.userId) ?? null };
     res.json({
@@ -992,6 +1186,66 @@ function createPanelRouter(limiters, { unconnected, keyHashes } = {}) {
     });
   });
 
+  // How the experience is doing: ?range=7d|30d|90d|12m&tz=<time zone>. What each staff member did is only for people who
+  // can change ranks (and the experience's owner).
+  router.get('/experiences/:universeId/insights', experienceRoute, async (req, res) => {
+    const { experience, permissions, user } = res.locals;
+    const { universeId } = experience;
+    const range = req.query.range === undefined ? '30d' : req.query.range;
+    if (!insights.RANGES.has(range)) throw badRequest(`range must be one of: ${[...insights.RANGES.keys()].join(', ')}.`);
+    const timeZone = insights.cleanTimeZone(req.query.tz ?? 'UTC');
+    if (!timeZone) throw badRequest('tz must be a time zone, like Europe/London.');
+    const key = `${universeId}:${range}:${timeZone}`;
+    if (!insightsCache.peek(key)) {
+      const cost = insights.daysRead(range);
+      if (isOverTime(req, res) || isRateLimited(req, res, limiters.webInsights, String(user.userId), webIncident(res.locals), { cost })) return;
+    }
+    const data = await insightsCache.remember(key, INSIGHTS_TTL, () =>
+      timed(computing, res.locals, () => insights.getInsights(experience, range, timeZone))
+    );
+    res.json(await insightsJson(experience, data, permissions));
+  });
+
+  // What the panel has on the experience, for its Data page
+  router.get('/experiences/:universeId/data', experienceRoute, requireOwner, async (req, res) => {
+    if (isOverTime(req, res)) return;
+    res.json(await timed(searching, res.locals, () => transfer.describeData(res.locals.experience.universeId)));
+  });
+
+  // Downloads it: ?format=json&parts=<transfer.PARTS, separated by commas> for a backup, or ?format=csv&table=<one of
+  // transfer.TABLES> for a spreadsheet (the logs' with the filters of the Logs page)
+  router.get('/experiences/:universeId/export', experienceRoute, requireOwner, async (req, res) => {
+    const { experience, user } = res.locals;
+    const { format, table } = req.query;
+    let send;
+    if (format === 'json') {
+      const parts = typeof req.query.parts === 'string' ? req.query.parts.split(',') : [];
+      if (!parts.length || !parts.every((part) => transfer.PARTS.includes(part))) throw badRequest(`parts must be a list of: ${transfer.PARTS.join(', ')}.`);
+      send = () => transfer.sendBackup(req, res, experience, parts);
+    } else if (format === 'csv') {
+      if (!transfer.TABLES.includes(table)) throw badRequest(`table must be one of: ${transfer.TABLES.join(', ')}.`);
+      const filters = table === 'logs' ? logFilters(req.query, logs.categoriesFor(true)) : null;
+      send = () => transfer.sendTable(req, res, experience, table, filters);
+    } else {
+      throw badRequest('format must be json or csv.');
+    }
+    // One at a time, until all of it has arrived
+    const leave = await exporting.enter(user.userId);
+    if (!leave) throw busy();
+    whenOver(res, leave);
+    if (isRateLimited(req, res, limiters.webExport, String(user.userId), webIncident(res.locals))) return;
+    console.log(`SRX Web Panel: ${user.username} exported ${format === 'csv' ? table : 'a backup'} of experience ${experience.universeId}`);
+    const started = Date.now();
+    await send();
+    limiters.webExport.charge(String(user.userId), Math.floor((Date.now() - started) / MINUTE));
+  });
+
+  // Deletes the log entries that were imported from backups
+  router.delete('/experiences/:universeId/import/logs', experienceRoute, requireOwner, async (req, res) => {
+    if (isOverTime(req, res)) return;
+    res.json({ ok: true, removed: await timed(searching, res.locals, () => transfer.removeImportedLogs(res.locals.experience.universeId)) });
+  });
+
   // Replaces the connection key. Game servers using the old one can't connect any more.
   router.post('/experiences/:universeId/key', experienceRoute, requireOwner, async (req, res) => {
     const { experience, user } = res.locals;
@@ -1000,7 +1254,7 @@ function createPanelRouter(limiters, { unconnected, keyHashes } = {}) {
       { _id: experience._id },
       { $set: { keyHash: hashConnectionKey(key), keyPrefix: connectionKeyPrefix(key), keyRotatedAt: new Date() } }
     );
-    keyHashes?.delete(experience.universeId);
+    connections?.delete(experience.universeId);
     console.log(`SRX Web Panel: ${user.username} replaced the connection key of experience ${experience.universeId}`);
     res.json({ key, keyPrefix: connectionKeyPrefix(key) });
   });
@@ -1011,7 +1265,7 @@ function createPanelRouter(limiters, { unconnected, keyHashes } = {}) {
     const { experience, user } = res.locals;
     const { universeId } = experience;
     await SrxExperience.deleteOne({ _id: experience._id });
-    keyHashes?.delete(universeId);
+    connections?.delete(universeId);
     await Promise.all([
       SrxStaff.deleteMany({ universeId }),
       SrxAction.deleteMany({ universeId, status: { $in: ['pending', 'claimed'] } }),
@@ -1108,6 +1362,9 @@ function createPanelRouter(limiters, { unconnected, keyHashes } = {}) {
       return res.status(503).json({ error: 'roblox_unavailable', message: "Roblox couldn't be reached. Please try again in a moment." });
     }
     if (err.status && err.status < 500) return res.status(err.status).json({ error: 'bad_request', message: "The request couldn't be read." });
+    if (isTooSlow(err)) {
+      return res.status(503).json({ error: 'too_slow', message: 'It took too long to look this up. A shorter time range or fewer filters can help.' });
+    }
     if (isDown(err)) {
       reportDown(err);
       return res.status(503).json({

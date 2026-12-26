@@ -4,6 +4,8 @@ const { decryptSecret, encryptSecret, isEncryptionConfigured, openSecret, previo
 
 const OPEN_CLOUD = 'https://apis.roblox.com';
 const TIMEOUT = 10_000;
+// The biggest answer that's read, in bytes. DataStore entries can have 4 MB of anything in them.
+const MAX_ANSWER = 1024 * 1024;
 
 // Thrown when Open Cloud refuses a request or can't be reached. The API key is never part of the message.
 class OpenCloudError extends Error {
@@ -13,9 +15,21 @@ class OpenCloudError extends Error {
   }
 }
 
+async function readText(res) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of res.body ?? []) {
+    size += chunk.length;
+    if (size > MAX_ANSWER) throw new Error('the answer is too big');
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString();
+}
+
 async function openCloud(apiKey, method, path, { query, body } = {}) {
   const url = `${OPEN_CLOUD}${path}${query ? `?${new URLSearchParams(query)}` : ''}`;
   let res;
+  let text = '';
   try {
     res = await fetch(url, {
       method,
@@ -23,11 +37,11 @@ async function openCloud(apiKey, method, path, { query, body } = {}) {
       body: body ? JSON.stringify(body) : undefined,
       signal: AbortSignal.timeout(TIMEOUT),
     });
+    if (res.ok) text = await readText(res);
   } catch (err) {
     throw new OpenCloudError(`${method} ${path} failed: ${err.message}`);
   }
   if (!res.ok) throw new OpenCloudError(`${method} ${path} responded with ${res.status}`, res.status);
-  const text = await res.text();
   try {
     return text ? JSON.parse(text) : null;
   } catch {

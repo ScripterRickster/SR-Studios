@@ -5,9 +5,9 @@ const mongoose = require('mongoose');
 //   links, tickets and their transcripts (deleted after their retention period), the home page's products, and the SRX
 //   Web Panel's experiences (and which ones it's turned off for), staff and action queue. bot/index.js connects to it,
 //   and models made with `mongoose.model(...)` use it.
-// - `azuredb` (Azure DocumentDB, 32 GB) keeps the big history: SRX infractions and logs from every connected experience
-//   (logs for 30 days, up to a limit per experience) and the SRX rate-limit logs. Models made with `archive.model(...)`
-//   use it.
+// - `azuredb` (Azure DocumentDB, 32 GB) keeps the big history: SRX infractions, insights and logs from every connected
+//   experience (logs for 30 days, up to a limit per experience, and insights for 400) and the SRX rate-limit logs. Models
+//   made with `archive.model(...)` use it.
 // Without `azuredb`, everything is kept in `mongodb`.
 const ARCHIVE_DB_NAME = 'srstudios';
 
@@ -59,6 +59,9 @@ const DOWN = /^Mongo(?:Network|NetworkTimeout|ServerSelection|NotConnected|Topol
 const isDown = (err) =>
   DOWN.test(err?.name) || DOWN.test(err?.errorResponse?.name) || (err?.name === 'MongooseError' && /buffering timed out/.test(err.message));
 
+// Errors of queries that took longer than they were allowed to (maxTimeMS): MaxTimeMSExpired or ExceededTimeLimit
+const isTooSlow = (err) => err?.code === 50 || err?.code === 262;
+
 let reportedDownAt = 0;
 
 // Logs that a database is down, at most once a minute: everything that needs it runs into the same thing
@@ -79,4 +82,4 @@ async function unlessDown(promise, fallback) {
   }
 }
 
-module.exports = { archive, usesArchive, isArchiveConnected, connect, isDown, reportDown, unlessDown };
+module.exports = { archive, usesArchive, isArchiveConnected, connect, isDown, isTooSlow, reportDown, unlessDown };

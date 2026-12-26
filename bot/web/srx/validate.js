@@ -60,17 +60,22 @@ function cleanText(value, max, what, { required = false, multiline = false } = {
 }
 
 // A flat object a game sent (like the details of a log entry): up to `maxKeys` of its keys whose values are text (cut to
-// `maxText` characters), numbers or true/false, anything else left out. Keys are cut to 32 characters, with dots and a
-// leading $ turned into _, as the database would take them for paths and operators. Null when nothing is left.
-function flatObject(value, maxKeys, maxText) {
+// `maxText` characters, and `maxTotal` altogether), numbers or true/false, anything else left out. Keys are cut to 32
+// characters, with dots and a leading $ turned into _, as the database would take them for paths and operators. Null when
+// nothing is left.
+function flatObject(value, maxKeys, maxText, maxTotal = Infinity) {
   if (!isObject(value)) return null;
   const fields = [];
+  let left = maxTotal;
   for (const [name, item] of Object.entries(value)) {
     if (fields.length >= maxKeys) break;
     const key = clip(name, 32).replace(/\./g, '_').replace(/^\$/, '_');
     if (!key) continue;
-    if (typeof item === 'string') fields.push([key, clip(item, maxText, { multiline: true })]);
-    else if (typeof item === 'boolean' || Number.isFinite(item)) fields.push([key, item]);
+    if (typeof item === 'string') {
+      const text = clip(item, Math.min(maxText, left), { multiline: true });
+      left -= text.length;
+      fields.push([key, text]);
+    } else if (typeof item === 'boolean' || Number.isFinite(item)) fields.push([key, item]);
   }
   return fields.length ? Object.fromEntries(fields) : null;
 }

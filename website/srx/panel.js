@@ -18,6 +18,11 @@
     'srx-public',
     'srx-web-read',
     'srx-web-write',
+    'srx-web-insights',
+    'srx-web-export',
+    'srx-web-import',
+    'srx-web-import-rows',
+    'srx-web-import-rows-all',
     'srx-game-auth',
     'srx-game-heartbeat',
     'srx-game-poll',
@@ -48,7 +53,7 @@
       else if (name.startsWith('on') && typeof value === 'function') node.addEventListener(name.slice(2).toLowerCase(), value);
       else node.setAttribute(name, value === true ? '' : value);
     }
-    node.append(...children.flat().filter((child) => child != null && child !== false));
+    node.append(...children.flat(Infinity).filter((child) => child != null && child !== false));
     return node;
   }
 
@@ -78,6 +83,10 @@
     check: ['M20 6 9 17l-5-5'],
     logs: ['M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z', 'M14 3v6h6', 'M8 13h8M8 17h5'],
     arrow: ['M5 12h14M13 6l6 6-6 6'],
+    insights: ['M3 21h18M6 17v-5M11 17V7M16 17v-8M21 17V4'],
+    data: [['ellipse', { cx: 12, cy: 5, rx: 8, ry: 3 }], 'M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3'],
+    download: ['M12 3v12M7 10l5 5 5-5M5 21h14'],
+    upload: ['M12 15V3M7 8l5-5 5 5M5 21h14'],
   };
 
   function svg(attributes) {
@@ -184,7 +193,8 @@
     ['hour', 3600],
     ['minute', 60],
   ];
-  const plural = (count, word) => `${numbers.format(count)} ${word}${count === 1 ? '' : 's'}`;
+  const plural = (count, word, words = `${word}s`) => `${numbers.format(count)} ${count === 1 ? word : words}`;
+  const percent = (share) => `${numbers.format(Math.round(share * 100))}%`;
 
   function relative(date) {
     const seconds = Math.round((new Date(date).getTime() - Date.now()) / 1000);
@@ -222,6 +232,9 @@
     return hours ? `${hours}h ${minutes}m` : `${minutes}m`;
   }
 
+  const megabytes = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+  const sizeText = (bytes) => (bytes < 1_000_000 ? `${numbers.format(Math.ceil(bytes / 1000))} KB` : `${megabytes.format(bytes / 1_000_000)} MB`);
+
   const shortJob = (jobId) => (jobId && jobId.length > 12 ? `${jobId.slice(0, 8)}…` : jobId || '—');
 
   // ---------- talking to the website ----------
@@ -236,7 +249,8 @@
     }
   }
 
-  async function api(path, { method = 'GET', body } = {}) {
+  // Sends a request, and throws an ApiError unless the website could do what it asks
+  async function send(path, { method = 'GET', body } = {}) {
     let res;
     try {
       res = await fetch(`/api/srx${path}`, {
@@ -249,14 +263,71 @@
     } catch {
       throw new ApiError(0, 'network', "The SRX Web Panel couldn't be reached. Check your connection and try again.");
     }
+    if (res.ok) return res;
     const data = await res.json().catch(() => null);
-    if (res.ok) return data ?? {};
     if (res.status === 401 && data?.error === 'not_logged_in' && state.me?.user) {
       // The log-in ran out (or the website restarted)
       state.me.user = null;
       queueMicrotask(render);
     }
     throw new ApiError(res.status, data?.error ?? 'error', data?.message || `Something went wrong (error ${res.status}). Please try again.`, data);
+  }
+
+  const api = async (path, options) => (await (await send(path, options)).json().catch(() => null)) ?? {};
+
+  // Downloads a file the website makes, telling `onProgress` how much of it has arrived. It's only saved once all of it
+  // has. Returns its name and size.
+  async function download(path, onProgress) {
+    const res = await send(path);
+    const chunks = [];
+    let size = 0;
+    try {
+      const reader = res.body.getReader();
+      for (;;) {
+        const { done: complete, value } = await reader.read();
+        if (complete) break;
+        chunks.push(value);
+        size += value.length;
+        onProgress(size);
+      }
+    } catch {
+      throw new ApiError(0, 'network', 'The download was cut off, so nothing was saved. Please try again.');
+    }
+    const name = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') ?? '')?.[1] ?? 'srx-export';
+    const url = URL.createObjectURL(new Blob(chunks, { type: res.headers.get('content-type') ?? '' }));
+    element('a', { href: url, download: name }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    return { name, size };
+  }
+
+  // The last download that was started: the website only makes one file for an experience at a time
+  let lastDownload = Promise.resolve();
+
+  // A button that downloads a file once the ones before it are done, with how much of it has arrived. `path` is asked for
+  // when it's clicked.
+  function downloadButton(label, path, options = {}) {
+    const text = element('span', { text: label });
+    const node = button(text, { iconName: 'download', ...options });
+    node.addEventListener('click', async () => {
+      node.disabled = true;
+      text.textContent = 'Preparing…';
+      const wanted = path();
+      const next = lastDownload.then(() =>
+        download(wanted, (size) => {
+          text.textContent = `Downloading… ${sizeText(size)}`;
+        })
+      );
+      lastDownload = next.catch(() => {});
+      try {
+        const file = await next;
+        toast(`Saved ${file.name} (${sizeText(file.size)}).`);
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+      text.textContent = label;
+      node.disabled = false;
+    });
+    return node;
   }
 
   // ---------- messages ----------
@@ -531,7 +602,7 @@
     document.title = `${title} | SRX Web Panel | SR Studios`;
   };
 
-  const fill = (node, ...children) => node.replaceChildren(...children.flat().filter((child) => child != null && child !== false));
+  const fill = (node, ...children) => node.replaceChildren(...children.flat(Infinity).filter((child) => child != null && child !== false));
 
   // Puts a view on the page, moving focus to its heading once the user has gone somewhere
   function show(node) {
@@ -1239,6 +1310,8 @@
     { id: 'commands', label: 'Commands', icon: 'server', render: renderCommands },
     { id: 'actions', label: 'Actions', icon: 'list', render: renderActions },
     { id: 'logs', label: 'Logs', icon: 'logs', render: renderLogs },
+    { id: 'insights', label: 'Insights', icon: 'insights', render: renderInsights },
+    { id: 'data', label: 'Data', icon: 'data', ownerOnly: true, render: renderData },
     { id: 'settings', label: 'Settings', icon: 'settings', ownerOnly: true, render: renderSettings },
   ];
 
@@ -1948,6 +2021,8 @@
     });
   }
 
+  const INFRACTION_SOURCES = { web: ' · from the web panel', import: ' · from a backup' };
+
   function infractionList(panel, data, reload) {
     const note = muted(
       data.infractionSource === 'datastore' ? "Read from your game's DataStore just now." : 'From the SRX records, which your game servers keep up to date.'
@@ -1965,7 +2040,7 @@
           'div',
           { class: 'srx-infraction-main' },
           element('p', { class: 'srx-infraction-reason', text: item.reason || 'No reason given' }),
-          element('p', { class: 'srx-muted srx-small' }, `${duration}By ${by} · `, when(item.time * 1000), item.source === 'web' ? ' · from the web panel' : null)
+          element('p', { class: 'srx-muted srx-small' }, `${duration}By ${by} · `, when(item.time * 1000), INFRACTION_SOURCES[item.source])
         ),
         canDelete && item.deletable
           ? button('Delete', { small: true, kind: 'danger', iconName: 'trash', 'aria-label': `Delete the ${item.type} infraction`, onClick: () => deleteInfraction(panel, item, reload) })
@@ -2298,6 +2373,7 @@
         level ? badge(...level.badge) : null,
         meta ? element('span', { class: 'srx-log-meta', text: meta }) : null,
         logOutcome(log),
+        log.imported ? badge('From a backup', 'muted') : null,
         element('span', { class: 'srx-log-time' }, when(log.at))
       ),
       element(
@@ -2400,6 +2476,12 @@
     }
 
     const retentionText = () => `Entries are kept for ${retentionDays} days${owner ? ', and spam reports for 90' : ''}.`;
+    // What the filters leave, as a spreadsheet
+    const exportPath = () => {
+      const params = query({ format: 'csv', table: 'logs' });
+      params.delete('limit');
+      return `/experiences/${panel.universeId}/export?${params}`;
+    };
     // Live only shows the newest page, so there's no "Load more" while it's on
     const showMore = () => {
       more.hidden = filters.live || !cursor;
@@ -2587,7 +2669,14 @@
           'div',
           { class: 'srx-section-tools' },
           note,
-          element('div', { class: 'srx-actions' }, clear, live, button('Refresh', { small: true, iconName: 'refresh', onClick: () => load(true) }))
+          element(
+            'div',
+            { class: 'srx-actions' },
+            clear,
+            live,
+            button('Refresh', { small: true, iconName: 'refresh', onClick: () => load(true) }),
+            owner ? downloadButton('Export', exportPath, { small: true, title: 'Downloads every entry these filters show, as a spreadsheet' }) : null
+          )
         ),
         status,
         list,
@@ -2595,6 +2684,856 @@
       )
     );
     load(true);
+  }
+
+  // ---------- charts ----------
+
+  const CHART = { height: 210, top: 10, right: 12, bottom: 28, left: 44, tick: 64 };
+
+  function shape(tag, attributes, text) {
+    const node = document.createElementNS(SVG, tag);
+    for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  function dataTable(caption, headings, rows) {
+    return element(
+      'div',
+      { class: 'srx-table-wrap' },
+      element(
+        'table',
+        { class: 'srx-table' },
+        element('caption', { class: 'srx-visually-hidden', text: caption }),
+        element('thead', {}, element('tr', {}, headings.map((heading) => element('th', { scope: 'col', text: heading })))),
+        element('tbody', {}, rows)
+      )
+    );
+  }
+
+  // Round numbers for the lines across a chart, from 0 to `max` or a bit over. Counts only get whole ones.
+  function chartSteps(max, whole) {
+    const rough = (max || 1) / 4;
+    const power = 10 ** Math.floor(Math.log10(rough));
+    const step = Math.max(whole ? 1 : 0, [1, 2, 5, 10].map((size) => size * power).find((size) => size >= rough));
+    return Array.from({ length: Math.max(1, Math.ceil(max / step - 1e-9)) + 1 }, (_, index) => index * step);
+  }
+
+  // A chart as wide as there's room for: lines, or bars on top of each other. `rows` are the times along the bottom, as
+  // { label, tick, values }: `tick` is the short text under it (if any), and `values` has one for each of `series`
+  // ({ id, label }), or null where nothing is known. Pointing at a time shows its numbers, and a table below has them all.
+  function chart(scope, { title, lines = false, series, rows }) {
+    const steps = chartSteps(Math.max(0, ...rows.map(({ values }) => (lines ? Math.max(...values) : values.reduce((total, value) => total + value, 0)))), !lines);
+    const y = (value) => CHART.top + (CHART.height - CHART.top - CHART.bottom) * (1 - value / steps[steps.length - 1]);
+    const guide = shape('line', { class: 'srx-chart-guide', y1: CHART.top, y2: CHART.height - CHART.bottom, visibility: 'hidden' });
+    const tip = element('div', { class: 'srx-chart-tip', hidden: true });
+    const canvas = element('div', { class: 'srx-chart-canvas' });
+    let width = 0;
+
+    const inner = () => Math.max(1, width - CHART.left - CHART.right);
+    const x = (index) => CHART.left + (lines && rows.length > 1 ? index / (rows.length - 1) : (index + 0.5) / rows.length) * inner();
+
+    function drawLines(drawing) {
+      for (const [which, { id }] of series.entries()) {
+        // A line stops where nothing is known, and starts again after it
+        const runs = [[]];
+        for (const [index, { values }] of rows.entries()) {
+          if (values[which] === null) runs.push([]);
+          else runs[runs.length - 1].push([x(index), y(values[which])]);
+        }
+        for (const run of runs.filter((points) => points.length)) {
+          const points = run.map((point) => point.map((value) => value.toFixed(1)).join(',')).join(' ');
+          const [start, end] = [run[0][0], run[run.length - 1][0]].map((value) => value.toFixed(1));
+          if (!which) drawing.append(shape('polygon', { class: `srx-chart-area srx-series-${id}`, points: `${start},${y(0)} ${points} ${end},${y(0)}` }));
+          if (run.length > 1) drawing.append(shape('polyline', { class: `srx-chart-path srx-series-${id}`, points }));
+          else drawing.append(shape('circle', { class: `srx-chart-dot srx-series-${id}`, cx: run[0][0], cy: run[0][1], r: 3 }));
+        }
+      }
+    }
+
+    function drawBars(drawing) {
+      const size = Math.max(1, Math.min(32, (inner() / rows.length) * 0.72));
+      for (const [index, { values }] of rows.entries()) {
+        let below = 0;
+        for (const [which, value] of values.entries()) {
+          if (!value) continue;
+          const top = y(below + value);
+          drawing.append(shape('rect', { class: `srx-chart-bar srx-series-${series[which].id}`, x: x(index) - size / 2, y: top, width: size, height: y(below) - top }));
+          below += value;
+        }
+      }
+    }
+
+    function draw() {
+      const drawing = svg({ class: 'srx-chart-drawing', width, height: CHART.height, viewBox: `0 0 ${width} ${CHART.height}` });
+      for (const step of steps) {
+        drawing.append(
+          shape('line', { class: 'srx-chart-line', x1: CHART.left, x2: width - CHART.right, y1: y(step), y2: y(step) }),
+          shape('text', { class: 'srx-chart-label', x: CHART.left - 8, y: y(step) + 4, 'text-anchor': 'end' }, numbers.format(step))
+        );
+      }
+      // As many of the texts along the bottom as fit, the last one always being there
+      const ticks = [...rows.entries()].filter(([, row]) => row.tick);
+      const every = Math.ceil((ticks.length * CHART.tick) / inner());
+      for (const [place, [index, { tick }]] of ticks.entries()) {
+        if ((ticks.length - 1 - place) % every) continue;
+        drawing.append(shape('text', { class: 'srx-chart-label', x: x(index), y: CHART.height - 8, 'text-anchor': 'middle' }, tick));
+      }
+      if (lines) drawLines(drawing);
+      else drawBars(drawing);
+      drawing.append(guide);
+      fill(canvas, drawing, tip);
+      point(null);
+    }
+
+    // Shows the numbers of a time, or of none
+    function point(index) {
+      tip.hidden = index === null;
+      guide.setAttribute('visibility', index === null ? 'hidden' : 'visible');
+      if (index === null) return;
+      const at = x(index);
+      guide.setAttribute('x1', at);
+      guide.setAttribute('x2', at);
+      fill(
+        tip,
+        element('strong', { text: rows[index].label }),
+        series.map(({ id, label }, which) =>
+          element('span', {}, element('span', { class: `srx-chart-swatch srx-series-${id}` }), `${label}: ${rows[index].values[which] === null ? '—' : numbers.format(rows[index].values[which])}`)
+        )
+      );
+      tip.style.left = `${at}px`;
+      tip.classList.toggle('srx-chart-tip-before', at > width / 2);
+    }
+    const pointAt = (event) => {
+      const place = (event.clientX - canvas.getBoundingClientRect().left - CHART.left) / inner();
+      const index = lines ? Math.round(place * (rows.length - 1)) : Math.floor(place * rows.length);
+      point(Math.min(rows.length - 1, Math.max(0, index)));
+    };
+    canvas.addEventListener('pointermove', pointAt);
+    canvas.addEventListener('pointerdown', pointAt);
+    // Lifting a finger leaves too, which would hide what was just tapped
+    canvas.addEventListener('pointerleave', (event) => {
+      if (event.pointerType !== 'touch') point(null);
+    });
+
+    const observer = new ResizeObserver(() => {
+      const room = Math.round(canvas.clientWidth);
+      if (!room || room === width) return;
+      width = room;
+      draw();
+    });
+    observer.observe(canvas);
+    scope.onDispose(() => observer.disconnect());
+
+    const table = element('details', { class: 'srx-details srx-chart-table' }, element('summary', { text: 'Show the numbers' }));
+    table.addEventListener('toggle', () => {
+      if (!table.open || table.querySelector('table')) return;
+      const body = rows.map(({ label, values }) =>
+        element('tr', {}, element('th', { scope: 'row', text: label }), values.map((value) => element('td', { class: 'srx-number', text: value === null ? '—' : numbers.format(value) })))
+      );
+      table.append(dataTable(title, ['Time', ...series.map(({ label }) => label)], body));
+    });
+    const legend = element(
+      'ul',
+      { class: 'srx-chart-legend', 'aria-hidden': 'true' },
+      series.map(({ id, label }) => element('li', {}, element('span', { class: `srx-chart-swatch srx-series-${id}` }), label))
+    );
+    return element('div', { class: 'srx-chart' }, legend, canvas, table);
+  }
+
+  // Names with how often each came up, as bars to compare
+  function barList(items) {
+    const most = Math.max(...items.map(({ count }) => count));
+    return element(
+      'ul',
+      { class: 'srx-bars' },
+      items.map(({ label, count }) => {
+        const bar = element('span', { class: 'srx-bar', 'aria-hidden': 'true' });
+        bar.style.setProperty('--share', `${(count / most) * 100}%`);
+        return element('li', {}, element('span', { class: 'srx-bar-label', text: label }), element('span', { class: 'srx-number', text: numbers.format(count) }), bar);
+      })
+    );
+  }
+
+  // ---------- insights ----------
+
+  const INSIGHT_RANGES = [
+    { id: '7d', label: '7 days' },
+    { id: '30d', label: '30 days' },
+    { id: '90d', label: '90 days' },
+    { id: '12m', label: '12 months' },
+  ];
+  const INFRACTION_SERIES = [
+    { type: 'Ban', id: 'ban', label: 'Bans' },
+    { type: 'Kick', id: 'kick', label: 'Kicks' },
+    { type: 'Warn', id: 'warn', label: 'Warnings' },
+  ];
+  // What SRX's anti-exploit looks for
+  const SECURITY_CHECKS = {
+    Speed: 'Moving too fast',
+    Teleport: 'Teleporting',
+    Fly: 'Flying',
+    NoClip: 'Going through walls',
+    Fling: 'Flinging players',
+    Decoys: 'Using fake remotes',
+    Remotes: 'Misusing remotes',
+    Other: 'Something else',
+  };
+  // A Sunday, as the first day of the week in the insights
+  const SUNDAY = Date.UTC(2023, 0, 1);
+  const HOUR_MS = 3_600_000;
+  const weekdayName = (weekday, style) => new Intl.DateTimeFormat(undefined, { weekday: style, timeZone: 'UTC' }).format(SUNDAY + weekday * 24 * HOUR_MS);
+  const hourName = (hour) => new Intl.DateTimeFormat(undefined, { hour: 'numeric', timeZone: 'UTC' }).format(SUNDAY + hour * HOUR_MS);
+
+  // The first day of the week where the viewer is, from 0 (Sunday)
+  function firstWeekday() {
+    try {
+      const locale = new Intl.Locale(navigator.language);
+      return ((locale.getWeekInfo?.() ?? locale.weekInfo)?.firstDay ?? 1) % 7;
+    } catch {
+      return 1;
+    }
+  }
+
+  // How a number changed from the time before, like "▲ 22% (was 10.2)". `good` is 1 when more is better, and `shares`
+  // are compared in points.
+  function trend({ value, previous }, { good = 0, shares = false } = {}) {
+    if (value === null || previous === null) return null;
+    const show = shares ? percent : numbers.format;
+    // Shares as they're shown, so 18% and 19% are a point apart
+    const change = shares ? Math.round(value * 100) - Math.round(previous * 100) : value - previous;
+    const size = shares ? Math.abs(change) : previous ? Math.round((Math.abs(change) / previous) * 100) : null;
+    if (!change || size === 0) return element('span', { class: 'srx-trend', text: `About the same (was ${show(previous)})` });
+    const kind = !good ? '' : change > 0 ? ' srx-trend-good' : ' srx-trend-bad';
+    const text = size === null ? '' : shares ? plural(size, 'point') : `${numbers.format(size)}%`;
+    return element(
+      'span',
+      { class: `srx-trend${kind}` },
+      element('span', { 'aria-hidden': 'true', text: change > 0 ? '▲ ' : '▼ ' }),
+      element('span', { class: 'srx-visually-hidden', text: change > 0 ? 'Up ' : 'Down ' }),
+      `${text} (was ${show(previous)})`.trim()
+    );
+  }
+
+  function insightTile(label, value, ...more) {
+    return element(
+      'div',
+      { class: 'srx-tile' },
+      element('span', { class: 'srx-tile-label', text: label }),
+      element('span', { class: 'srx-tile-value', text: value }),
+      more
+    );
+  }
+
+  const tileNote = (text) => element('span', { class: 'srx-trend', text });
+
+  function insightTiles(data, formats) {
+    const { players, coverage, infractions, help } = data;
+    const shown = (value, show = numbers.format) => (value === null ? '—' : show(value));
+    return element(
+      'div',
+      { class: 'srx-tiles' },
+      insightTile('Average players', shown(players.average.value), trend(players.average, { good: 1 })),
+      insightTile('Most players at once', numbers.format(players.peak.value), players.peakAt ? tileNote(formats.hour.format(players.peakAt)) : null),
+      insightTile('Time played with staff around', shown(coverage.share.value, percent), trend(coverage.share, { good: 1, shares: true })),
+      insightTile('Infractions', numbers.format(infractions.total.value), trend(infractions.total)),
+      insightTile('Infractions per 1,000 hours played', shown(infractions.perPlayerHours.value), trend(infractions.perPlayerHours)),
+      help.requests ? insightTile('Help requests answered', percent(help.handled / help.requests), tileNote(`${numbers.format(help.handled)} of ${numbers.format(help.requests)}`)) : null
+    );
+  }
+
+  // The times along the bottom of a chart divided by the hour, day or week
+  function chartTimes(step, times, formats) {
+    if (step === 'hour') return times.map((at) => ({ label: formats.hour.format(at), tick: formats.isMidnight(at) ? formats.weekday.format(at) : null }));
+    return times.map((at) => ({ label: step === 'week' ? `Week of ${formats.day.format(at)}` : formats.day.format(at), tick: formats.short.format(at) }));
+  }
+
+  const busyText = ({ players, coverage }) =>
+    `${plural(players, 'player')} on average${coverage === null ? '' : coverage < 0.005 ? ' and no staff' : `, with staff there ${percent(coverage)} of the time`}`;
+
+  // The week by the hour: brighter where more people play, and from red to blue the more staff are around
+  function weekGrid(week) {
+    const most = Math.max(0, ...week.flat().map((cell) => cell.players ?? 0));
+    const start = firstWeekday();
+    const weekdays = Array.from({ length: 7 }, (_, index) => (start + index) % 7);
+    const readout = element('p', { class: 'srx-muted srx-small', 'aria-hidden': 'true', text: 'Point at or tap an hour to see its numbers.' });
+    const about = (cell) => (cell.players === null ? 'nothing counted yet' : busyText(cell));
+    const grid = element(
+      'table',
+      { class: 'srx-week' },
+      element('caption', { class: 'srx-visually-hidden', text: 'Players and staff by the day of the week and the hour' }),
+      element('thead', {}, element('tr', {}, element('td'), Array.from({ length: 24 }, (_, hour) => element('th', { scope: 'col' }, element('span', { class: hour % 6 ? 'srx-visually-hidden' : null, text: hourName(hour) }))))),
+      element(
+        'tbody',
+        {},
+        weekdays.map((weekday) =>
+          element(
+            'tr',
+            {},
+            element('th', { scope: 'row', text: weekdayName(weekday, 'short') }),
+            week[weekday].map((cell, hour) => {
+              const node = element('td', { class: cell.players === null ? 'srx-week-empty' : null }, element('span', { class: 'srx-visually-hidden', text: about(cell) }));
+              if (cell.players !== null) {
+                node.style.setProperty('--busy', `${10 + (most ? cell.players / most : 0) * 85}%`);
+                node.style.setProperty('--covered', `${(cell.coverage ?? 0) * 100}%`);
+              }
+              const read = () => {
+                readout.textContent = `${weekdayName(weekday, 'long')}, ${hourName(hour)} to ${hourName(hour + 1)}: ${about(cell)}`;
+              };
+              node.addEventListener('pointerenter', read);
+              node.addEventListener('pointerdown', read);
+              return node;
+            })
+          )
+        )
+      )
+    );
+    return [
+      element(
+        'div',
+        { class: 'srx-week-legend', 'aria-hidden': 'true' },
+        element('span', { text: 'No staff' }),
+        element('span', { class: 'srx-week-scale' }),
+        element('span', { text: 'Always staff' }),
+        element('span', { class: 'srx-muted', text: 'Brighter hours have more players.' })
+      ),
+      grid,
+      readout,
+    ];
+  }
+
+  function coverageCard({ coverage }) {
+    if (coverage.share.value === null) return card(muted('This shows up once people have played in public servers.'));
+    const gaps = coverage.gaps.map((gap) =>
+      element(
+        'li',
+        {},
+        element('strong', { text: `${weekdayName(gap.weekday, 'long')}, ${hourName(gap.from)} to ${hourName(gap.to)}` }),
+        element('span', { class: 'srx-muted', text: busyText(gap) })
+      )
+    );
+    return card(
+      muted('How much of the time people play in public servers has staff in the same server. Private servers don\'t count.'),
+      weekGrid(coverage.week),
+      gaps.length ? [element('p', { class: 'srx-label', text: 'Busy times without staff' }), element('ul', { class: 'srx-gaps' }, gaps)] : null
+    );
+  }
+
+  function infractionsCard(scope, { infractions }, formats) {
+    if (!infractions.total.value) return card(muted(infractions.counts.Unban ? `No bans, kicks or warnings in this time, but ${plural(infractions.counts.Unban, 'unban')}.` : 'No infractions in this time.'));
+    const times = chartTimes(infractions.step, infractions.bars.map(({ at }) => at), formats);
+    const unbans = infractions.counts.Unban ?? 0;
+    const notes = [
+      infractions.automatic ? `SRX gave ${numbers.format(infractions.automatic)} of these by itself.` : null,
+      unbans ? `There ${unbans === 1 ? 'was' : 'were'} ${plural(unbans, 'unban')} too.` : null,
+    ].filter(Boolean);
+    return card(
+      chart(scope, {
+        title: 'Infractions',
+        series: INFRACTION_SERIES.map(({ type, id, label }) => ({ id, label: `${label} (${numbers.format(infractions.counts[type] ?? 0)})` })),
+        rows: infractions.bars.map(({ counts }, index) => ({ ...times[index], values: INFRACTION_SERIES.map(({ type }) => counts[type] ?? 0) })),
+      }),
+      notes.length ? muted(notes.join(' ')) : null
+    );
+  }
+
+  function reasonsCard({ infractions }) {
+    const { reasons, unexplained, total } = infractions;
+    if (!total.value) return card(muted('No infractions in this time.'));
+    return card(
+      reasons.length ? barList(reasons.map(({ reason, count }) => ({ label: reason, count }))) : muted('None of the infractions have a reason.'),
+      unexplained && reasons.length ? muted(`${plural(unexplained, 'infraction has', 'infractions have')} no reason (${percent(unexplained / total.value)}).`) : null
+    );
+  }
+
+  function repeatedCard(panel, { infractions }) {
+    const { players, repeated, top } = infractions;
+    if (!repeated) return card(muted(players ? 'Nobody got more than one infraction in this time.' : 'No infractions in this time.'));
+    return card(
+      muted(`${numbers.format(repeated)} of the ${plural(players, 'player')} with infractions got more than one (${percent(repeated / players)}).`),
+      element(
+        'ul',
+        { class: 'srx-offenders' },
+        top.map((player) =>
+          element(
+            'li',
+            {},
+            avatar(player.avatarUrl, player.displayName || player.username, 'srx-avatar srx-avatar-small'),
+            element('div', { class: 'srx-offender-main' }, userLink(panel, player.userId, player.username), element('span', { class: 'srx-muted srx-small' }, 'Last one ', when(player.last))),
+            badge(plural(player.count, 'infraction'), 'warning')
+          )
+        )
+      )
+    );
+  }
+
+  function helpCard({ help }) {
+    if (!help.requests && !help.tickets) {
+      return card(muted('Nobody asked for help or sent a help ticket in this time. These come from the logs, so HelpTickets has to be on in WebSettings.Logs.'));
+    }
+    const of = (count) => `${numbers.format(count)} (${percent(count / help.requests)})`;
+    return card(
+      element(
+        'dl',
+        { class: 'srx-facts' },
+        fact('Help requests', numbers.format(help.requests)),
+        help.requests ? [fact('Answered by staff', of(help.handled)), fact('Within 5 minutes', of(help.fast))] : null,
+        help.handled ? fact('Average wait', help.waited / help.handled < 60 ? plural(Math.round(help.waited / help.handled), 'second') : uptimeText(help.waited / help.handled)) : null,
+        fact('Help tickets', numbers.format(help.tickets))
+      )
+    );
+  }
+
+  function securityCard({ security }) {
+    const checks = Object.entries(security.checks).sort((a, b) => b[1] - a[1]);
+    return card(
+      checks.length
+        ? barList(checks.map(([check, count]) => ({ label: SECURITY_CHECKS[check] ?? check, count })))
+        : muted("The anti-exploit didn't catch anyone in this time. It's off unless it was turned on in SRXAdminSettings, and Security has to be on in WebSettings.Logs."),
+      security.spam ? muted(`Players spamming SRX's remotes were reported ${plural(security.spam, 'time')}.`) : null
+    );
+  }
+
+  function staffActivity(panel, staff) {
+    if (!staff.length) return card(muted('Staff show up here once they have been in a server.'));
+    const headings = ['Staff member', 'Rank', 'Time in game', 'Bans', 'Kicks', 'Warnings', 'Unbans', 'Commands', 'Last seen'];
+    const rows = staff.map((member) =>
+      element(
+        'tr',
+        {},
+        element('td', {}, element('span', { class: 'srx-log-user' }, avatar(member.avatarUrl, member.displayName || member.username, 'srx-avatar srx-avatar-tiny'), userLink(panel, member.userId, member.username))),
+        element('td', {}, member.rankName ? rankChip(member.rankName, member.rankColour) : element('span', { class: 'srx-muted', text: 'Not on the staff list' })),
+        element('td', { class: 'srx-number', text: member.minutes ? uptimeText(member.minutes * 60) : '—' }),
+        ['Ban', 'Kick', 'Warn', 'Unban'].map((type) => element('td', { class: 'srx-number', text: numbers.format(member.actions[type] ?? 0) })),
+        element('td', { class: 'srx-number', text: numbers.format(member.commands) }),
+        element('td', {}, when(member.lastSeenAt))
+      )
+    );
+    return dataTable('What each staff member did', headings, rows);
+  }
+
+  // What the numbers don't cover, when some of the time was before anything was counted
+  function insightNotes({ from, since, connected }, formats) {
+    return [
+      since !== null && since > from ? `Players, staff, help requests and the anti-exploit are counted since ${formats.day.format(since)}, so there's nothing about them from before then.` : null,
+      connected > from ? `The web panel was connected on ${formats.day.format(connected)}. Infractions from before then are only here for players who were looked up.` : null,
+    ].filter(Boolean);
+  }
+
+  function insightSections(panel, scope, data, formats) {
+    if (data.since === null && !data.infractions.total.value) {
+      return card(
+        element('p', { class: 'srx-log-empty-title', text: 'Nothing to show yet' }),
+        muted('Players, staff and what happens in the game are counted while its servers are connected to the web panel. Check back once people have played for a while.')
+      );
+    }
+    const { players } = data;
+    const times = chartTimes(players.step, players.points.map(({ at }) => at), formats);
+    return [
+      insightTiles(data, formats),
+      insightNotes(data, formats).map((text) => alertBox(text)),
+      section(
+        'Players',
+        card(
+          chart(scope, {
+            title: 'Players',
+            lines: true,
+            series: [
+              { id: 'average', label: 'Average players' },
+              { id: 'peak', label: 'Most at once' },
+            ],
+            rows: players.points.map(({ average, peak }, index) => ({ ...times[index], values: [average, peak] })),
+          })
+        )
+      ),
+      section('Staff coverage', coverageCard(data)),
+      section('Infractions', infractionsCard(scope, data, formats)),
+      element('div', { class: 'srx-columns' }, section('Most common reasons', reasonsCard(data)), section('Repeat offenders', repeatedCard(panel, data))),
+      element('div', { class: 'srx-columns' }, section('Help', helpCard(data)), section('Anti-exploit', securityCard(data))),
+      data.staff ? section('Staff activity', staffActivity(panel, data.staff)) : null,
+    ];
+  }
+
+  // Dates as they're shown in `timeZone`, the one the days of the insights are in
+  function insightFormats(timeZone) {
+    const format = (options) => new Intl.DateTimeFormat(undefined, { timeZone, ...options });
+    const hours = new Intl.DateTimeFormat('en-US', { timeZone, hour: 'numeric', hourCycle: 'h23' });
+    return {
+      hour: format({ weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric' }),
+      day: format({ weekday: 'short', month: 'short', day: 'numeric' }),
+      short: format({ month: 'short', day: 'numeric' }),
+      weekday: format({ weekday: 'short', day: 'numeric' }),
+      isMidnight: (at) => Number(hours.format(at)) === 0,
+    };
+  }
+
+  function renderInsights({ panel, content, scope }) {
+    const memory = (panel.memory.insights ??= { range: '30d' });
+    const body = element('div', { class: 'srx-insights' });
+    const note = muted('');
+    let charts = null;
+    let generation = 0;
+    scope.onDispose(() => charts?.dispose());
+
+    async function load() {
+      const mine = (generation += 1);
+      const { range } = memory;
+      fill(body, loading('Adding it all up…'));
+      note.textContent = '';
+      let timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+      const ask = () => api(`/experiences/${panel.universeId}/insights?${new URLSearchParams({ range, tz: timeZone })}`);
+      try {
+        const data = await ask().catch((err) => {
+          // Some browsers hide the time zone behind one that doesn't exist
+          if (err.status !== 400) throw err;
+          timeZone = 'UTC';
+          return ask();
+        });
+        if (!scope.alive || mine !== generation) return;
+        charts?.dispose();
+        charts = createScope();
+        const { label } = INSIGHT_RANGES.find((item) => item.id === range);
+        note.textContent = `Counted up to ${clock.format(data.until)}${range === '12m' ? '' : `, and compared with the ${label} before`}.`;
+        fill(body, insightSections(panel, charts, data, insightFormats(timeZone)));
+      } catch (err) {
+        if (scope.alive && mine === generation) fill(body, errorCard(err, load));
+      }
+    }
+
+    const labelId = nextId('range');
+    const choices = INSIGHT_RANGES.map(({ id, label }) => {
+      const choice = element('button', { type: 'button', class: 'srx-toggle', 'aria-pressed': String(id === memory.range), text: label });
+      choice.addEventListener('click', () => {
+        if (id === memory.range) return;
+        memory.range = id;
+        for (const other of choices) other.setAttribute('aria-pressed', String(other === choice));
+        load();
+      });
+      return choice;
+    });
+    fill(
+      content,
+      element(
+        'div',
+        { class: 'srx-section-tools' },
+        element('span', { id: labelId, class: 'srx-visually-hidden', text: 'Show the last' }),
+        element('div', { class: 'srx-toggles', role: 'group', 'aria-labelledby': labelId }, choices),
+        note
+      ),
+      body
+    );
+    load();
+  }
+
+  // ---------- data (owner): backups and spreadsheets ----------
+
+  const BACKUP_FORMAT = 'srx-web-panel-backup';
+  const BACKUP_VERSION = 1;
+  // Bigger files don't fit in the text a browser can read at once
+  const MAX_BACKUP_SIZE = 400_000_000;
+  // What's in backups, and the parts that can be imported again
+  const BACKUP_PARTS = [
+    { id: 'infractions', label: 'Infractions', count: (count) => plural(count, 'infraction') },
+    { id: 'logs', label: 'Logs', count: (count) => plural(count, 'log entry', 'log entries') },
+    { id: 'insights', label: 'Insights', count: (count) => plural(count, 'day of insights', 'days of insights') },
+    { id: 'staff', label: 'Staff list' },
+    { id: 'settings', label: 'SRX settings' },
+  ];
+  const IMPORTED_PARTS = BACKUP_PARTS.filter((part) => part.count);
+  // The most the website takes at once
+  const PIECE = { items: 500, bytes: 900_000 };
+  // Seconds before trying a piece again that didn't get through
+  const RETRY_AFTER = [2, 5, 15, 30];
+
+  // A backup from a file, checked. Throws an error to show when it can't be imported into the experience.
+  async function readBackup(file, experience) {
+    if (/\.csv$/i.test(file.name)) throw new Error("Spreadsheets can't be imported. Choose the .json file of a backup.");
+    if (file.size > MAX_BACKUP_SIZE) throw new Error(`This file is too big to import (${sizeText(file.size)}).`);
+    let data = null;
+    try {
+      data = JSON.parse(await file.text());
+    } catch {
+      throw new Error("This file can't be read. It isn't a backup, or part of it is missing.");
+    }
+    if (data?.format !== BACKUP_FORMAT) throw new Error("This isn't a backup from the SRX Web Panel.");
+    if (data.version !== BACKUP_VERSION) throw new Error("This backup is from a newer version of the web panel, which this one can't read.");
+    if (String(data.experience?.universeId) !== String(experience.universeId)) {
+      const from = data.experience?.name || `experience ${data.experience?.universeId}`;
+      throw new Error(`This backup is from ${from}. Backups only work for the experience they're from: Roblox can give players a different ID in each one, so the records could end up on the wrong players.`);
+    }
+    const complete = IMPORTED_PARTS.every(({ id }) => !(id in data) || (Array.isArray(data[id]) && data[id].length === data.counts?.[id]));
+    if (!complete || Number.isNaN(Date.parse(data.exportedAt))) throw new Error('This backup is damaged: part of it is missing.');
+    return data;
+  }
+
+  // Items in pieces the website takes at once
+  function* piecesOf(items) {
+    const encoder = new TextEncoder();
+    let piece = [];
+    let bytes = 0;
+    for (const item of items) {
+      const size = encoder.encode(JSON.stringify(item)).length + 1;
+      if (piece.length && (piece.length >= PIECE.items || bytes + size > PIECE.bytes)) {
+        yield piece;
+        piece = [];
+        bytes = 0;
+      }
+      piece.push(item);
+      bytes += size;
+    }
+    if (piece.length) yield piece;
+  }
+
+  // Imports `parts` of a backup, a piece at a time, in a dialog that shows how far it is. It can be stopped: what was
+  // imported until then stays.
+  function runImport(panel, data, parts) {
+    const importId = crypto.randomUUID();
+    const total = parts.reduce((sum, { id }) => sum + data[id].length, 0);
+    const results = parts.map((part) => ({ ...part, added: 0, existing: 0, invalid: 0, full: false }));
+    const titleId = nextId('dialog');
+    const title = element('h2', { id: titleId, class: 'srx-dialog-title', text: 'Importing the backup' });
+    const bar = element('progress', { class: 'srx-progress', max: total, value: 0, 'aria-labelledby': titleId });
+    const status = element('p', { class: 'srx-muted', text: 'Keep this page open until it\'s done.' });
+    const body = element('div', { class: 'srx-import', role: 'status' }, bar, status);
+    const close = button('Stop');
+    const dialog = element('dialog', { class: 'srx-dialog', 'aria-labelledby': titleId }, element('div', { class: 'srx-dialog-form' }, title, body, element('div', { class: 'srx-dialog-actions' }, close)));
+    let running = true;
+    let stopped = false;
+    let wake = null;
+
+    const progress = (count) => {
+      bar.value = count;
+      status.textContent = `${numbers.format(count)} of ${numbers.format(total)}. Keep this page open until it's done.`;
+    };
+    // Waits before trying again, unless it's stopped
+    async function pause(seconds) {
+      for (let left = seconds; left > 0 && !stopped; left -= 1) {
+        status.textContent = `The website needs a break. Carrying on in ${plural(left, 'second')}.`;
+        await new Promise((resolve) => {
+          wake = resolve;
+          setTimeout(resolve, 1000);
+        });
+      }
+    }
+    async function sendPiece(kind, items) {
+      for (let failures = 0; ; ) {
+        try {
+          return await api(`/experiences/${panel.universeId}/import`, { method: 'POST', body: { importId, universeId: panel.universeId, exportedAt: data.exportedAt, kind, items } });
+        } catch (err) {
+          const passes = err.status === 0 || err.status >= 500;
+          const wait = err.status === 429 ? err.data?.retryAfter : passes ? RETRY_AFTER[failures] : undefined;
+          if (!wait || stopped) throw err;
+          if (passes) failures += 1;
+          await pause(wait);
+          if (stopped) return null;
+        }
+      }
+    }
+    async function run() {
+      let sent = 0;
+      for (const result of results) {
+        for (const items of piecesOf(data[result.id])) {
+          if (stopped) return;
+          const answer = await sendPiece(result.id, items);
+          if (!answer) return;
+          for (const key of ['added', 'existing', 'invalid']) result[key] += answer[key];
+          sent += items.length;
+          progress(sent);
+          if (answer.storageFull) {
+            result.full = true;
+            break;
+          }
+        }
+      }
+    }
+
+    function showResult(err) {
+      const anything = results.some(({ added }) => added);
+      const rest = (stopped || err) && anything ? 'What was imported until then stays. Import the same file again to add the rest.' : null;
+      if (err) title.textContent = anything ? "Some of the backup couldn't be imported" : "The backup couldn't be imported";
+      else if (stopped) title.textContent = 'The import was stopped';
+      else title.textContent = anything ? 'The backup was imported' : 'There was nothing new in this backup';
+      fill(
+        body,
+        err ? alertBox(err.message, 'error') : null,
+        element(
+          'dl',
+          { class: 'srx-facts' },
+          results.map(({ label, added, existing, invalid }) =>
+            fact(label, [`${numbers.format(added)} added`, existing ? `${numbers.format(existing)} already there` : null, invalid ? `${numbers.format(invalid)} couldn't be read` : null].filter(Boolean).join(', '))
+          )
+        ),
+        results.filter(({ full }) => full).map(({ label }) => alertBox(`The web panel can't store more for this experience, so some of the ${label.toLowerCase()} were left out.`, 'warning')),
+        rest ? muted(rest) : null
+      );
+      close.textContent = 'Done';
+      close.classList.add('srx-button-primary');
+    }
+
+    const warn = (event) => event.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    close.addEventListener('click', () => {
+      if (!running) return dialog.close();
+      stopped = true;
+      close.disabled = true;
+      wake?.();
+    });
+    dialog.addEventListener('cancel', (event) => {
+      if (running) event.preventDefault();
+    });
+    document.body.append(dialog);
+    dialog.showModal();
+    return new Promise((resolve) => {
+      dialog.addEventListener('close', () => {
+        dialog.remove();
+        resolve();
+      });
+      run()
+        .then(() => showResult(null), showResult)
+        .finally(() => {
+          running = false;
+          window.removeEventListener('beforeunload', warn);
+          close.disabled = false;
+          if (dialog.open) close.focus();
+          else toast(title.textContent + '.');
+        });
+    });
+  }
+
+  async function importBackup(panel, file) {
+    const data = await readBackup(file, panel.data.experience);
+    const parts = IMPORTED_PARTS.filter(({ id }) => data[id]?.length);
+    if (!parts.length) throw new Error("There's nothing in this backup that can be imported. Its staff list and SRX settings come from your game.");
+    const chosen = await openDialog({
+      title: 'Import this backup?',
+      intro: `It's from ${dates.format(new Date(data.exportedAt))}. What the web panel already has stays as it is.`,
+      fields: parts.map(({ id, count }) => checkField(id, count(data[id].length), { checked: true })),
+      submitLabel: 'Import',
+      onSubmit: (picked) => {
+        const wanted = parts.filter(({ id }) => picked[id]);
+        if (!wanted.length) throw new Error('Pick what to import.');
+        return wanted;
+      },
+    });
+    if (chosen) await runImport(panel, data, chosen);
+  }
+
+  function importCard(panel, onImported) {
+    const picker = element('input', { type: 'file', accept: '.json,application/json', hidden: true, tabindex: '-1' });
+    const error = element('p', { class: 'srx-alert srx-alert-error', role: 'alert', hidden: true });
+    const text = element('span', { text: 'Choose a backup' });
+    const choose = button(text, { iconName: 'upload' });
+    choose.addEventListener('click', () => picker.click());
+    picker.addEventListener('change', async () => {
+      const [file] = picker.files;
+      // So the same file can be chosen again
+      picker.value = '';
+      if (!file) return;
+      error.hidden = true;
+      choose.disabled = true;
+      text.textContent = 'Reading the file…';
+      try {
+        await importBackup(panel, file);
+        onImported();
+      } catch (err) {
+        error.textContent = err.message;
+        error.hidden = false;
+      }
+      text.textContent = 'Choose a backup';
+      choose.disabled = false;
+    });
+    return card(
+      muted("Adds what a backup of this experience has and the web panel doesn't, like after moving to another copy of the web panel. It only changes what the web panel shows: nobody is banned, unbanned or warned in your game by it."),
+      muted("Imported logs are kept for another 30 days. The staff list and SRX settings can't be imported, as they come from your game."),
+      error,
+      element('div', { class: 'srx-actions' }, choose, picker)
+    );
+  }
+
+  function backupCard(panel) {
+    const fields = BACKUP_PARTS.map(({ id, label }) => checkField(id, label, { checked: true }));
+    const save = downloadButton(
+      'Download backup',
+      () => `/experiences/${panel.universeId}/export?format=json&parts=${fields.filter((field) => field.value()).map((field) => field.name).join(',')}`,
+      { kind: 'primary' }
+    );
+    for (const field of fields) {
+      field.input.addEventListener('change', () => {
+        save.disabled = !fields.some((item) => item.value());
+      });
+    }
+    return card(
+      muted('One file to keep, which can be imported again. Infractions from before the web panel was connected are only in it for players who were looked up.'),
+      alertBox('It has names, chat messages and private notes in it. Keep it safe, and only share it with people who are allowed to see them.', 'warning'),
+      element('div', { class: 'srx-backup-parts' }, fields.map((field) => field.node)),
+      element('div', { class: 'srx-actions' }, save)
+    );
+  }
+
+  function spreadsheetCard(panel) {
+    const files = [
+      ['infractions', 'Infractions'],
+      ['logs', 'Logs'],
+      ['insights', 'Insights'],
+      ['staff', 'Staff list'],
+    ];
+    return card(
+      muted("For Excel, Google Sheets and the like. They can't be imported again. For only some of the logs, filter them on the Logs tab and export them there."),
+      element(
+        'div',
+        { class: 'srx-actions' },
+        files.map(([table, label]) => downloadButton(label, () => `/experiences/${panel.universeId}/export?format=csv&table=${table}`, { small: true }))
+      )
+    );
+  }
+
+  function renderData({ panel, content, scope }) {
+    const stored = element('div', { class: 'srx-card' }, loading());
+
+    async function removeImported(count) {
+      const removed = await openDialog({
+        title: 'Delete the imported logs?',
+        intro: `${plural(count, 'log entry', 'log entries')} from backups will be gone. The logs from your game stay.`,
+        submitLabel: 'Delete',
+        submitKind: 'danger',
+        onSubmit: () => api(`/experiences/${panel.universeId}/import/logs`, { method: 'DELETE' }),
+      });
+      if (!removed) return;
+      toast('The imported logs were deleted.');
+      load();
+    }
+
+    async function load() {
+      try {
+        const { infractions, logs, insightDays, importedLogs, retentionDays } = await api(`/experiences/${panel.universeId}/data`);
+        if (!scope.alive) return;
+        fill(
+          stored,
+          element(
+            'dl',
+            { class: 'srx-facts' },
+            fact('Infractions', numbers.format(infractions)),
+            fact('Logs', `${plural(logs, 'entry', 'entries')}, kept for ${retentionDays.logs} days`),
+            fact('Insights', `${plural(insightDays, 'day')}, kept for ${retentionDays.insights} days`),
+            importedLogs ? fact('Imported logs', `${plural(importedLogs.count, 'entry', 'entries')}, until ${days.format(new Date(importedLogs.keptUntil))}`) : null
+          ),
+          importedLogs
+            ? element('div', { class: 'srx-actions' }, button('Delete imported logs', { small: true, kind: 'danger', iconName: 'trash', onClick: () => removeImported(importedLogs.count) }))
+            : null
+        );
+      } catch (err) {
+        if (scope.alive) fill(stored, alertBox(err.message, 'error'), button('Try again', { iconName: 'refresh', small: true, onClick: load }));
+      }
+    }
+
+    fill(
+      content,
+      section('What the web panel has', stored),
+      section('Backup', backupCard(panel)),
+      section('Spreadsheets', spreadsheetCard(panel)),
+      section('Import a backup', importCard(panel, load))
+    );
+    load();
   }
 
   // ---------- settings (owner) ----------

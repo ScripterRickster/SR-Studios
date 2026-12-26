@@ -22,7 +22,7 @@ const infractionSchema = new mongoose.Schema({
   // Unix seconds
   time: Number,
   deletable: Boolean,
-  // game, web or datastore
+  // game, web, datastore or import (from a backup)
   source: String,
   deletedAt: Date,
   deletedBy: Number,
@@ -30,6 +30,8 @@ const infractionSchema = new mongoose.Schema({
 });
 infractionSchema.index({ universeId: 1, infractionId: 1 }, { unique: true });
 infractionSchema.index({ universeId: 1, targetId: 1, time: -1 });
+// For the Insights page and exports, which go by time
+infractionSchema.index({ universeId: 1, time: -1, _id: -1 });
 // For the ban list worked out from the infractions
 infractionSchema.index({ universeId: 1, type: 1, targetId: 1, time: -1 });
 

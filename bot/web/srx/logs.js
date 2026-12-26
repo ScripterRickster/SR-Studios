@@ -1,8 +1,10 @@
 const { Types } = require('mongoose');
 const SrxLog = require('../../models/SrxLog');
+const SrxImportedLog = require('../../models/SrxImportedLog');
 const SrxIncident = require('../../models/SrxIncident');
 const { createCache } = require('./access');
-const { isObject, parseId, parseInteger, clip, flatObject, isLogId, escapeRegExp } = require('./validate');
+const { recordLogs } = require('./insights');
+const { isObject, parseId, parseInteger, clip, flatObject, isJobId, isLogId, escapeRegExp } = require('./validate');
 
 const MINUTE = 60 * 1000;
 const DAY = 24 * 60 * MINUTE;
@@ -16,12 +18,20 @@ const INCIDENTS = 'incidents';
 const OWNER_CATEGORIES = ['system', INCIDENTS];
 const LEVELS = ['info', 'warning', 'error'];
 const RETENTION_DAYS = 30;
+// How long the database can take to find a page of them, in ms
+const MAX_QUERY_TIME = 20 * 1000;
+// How long each argument of an entry can be, and the arguments and details of one altogether. Actions taken on the web
+// panel have longer arguments than games send, so ones from backups can too.
+const MAX_ARG = { game: 300, backup: 1000 };
+const MAX_ARGS = 4000;
+const MAX_DETAILS = 8000;
 const KIND = /^[a-z-]{1,32}$/;
 // What only the website writes: entries for actions taken on the web panel ("web-" IDs, of the kind "web-action") and
 // spam reports ("incident-" IDs). Games can't send them, so they can't claim the ID of an action that's about to be
 // created (and keep its entry from being written) or pass entries off as the web panel's.
 const RESERVED_ID = /^(?:web|incident)-/i;
 const RESERVED_KINDS = ['web-action', 'spam'];
+const INCIDENT_ID = /^incident-[a-f0-9]{24}$/;
 // Where a page of the Logs page starts: "<time of the last entry in ms>_<its _id>"
 const CURSOR = /^(\d{1,15})_([a-f0-9]{24})$/;
 const WEB_VERBS = { ban: 'banned', unban: 'unbanned', kick: 'kicked', warn: 'warned' };
@@ -54,13 +64,8 @@ function logUser(value) {
   return userId || username ? { userId, username: username || null } : null;
 }
 
-// A log entry as a game server sends it, or null when it isn't an object or its ID, category or message is missing or
-// invalid (or it's one only the website writes)
-function cleanLogEntry(entry, now) {
-  if (!isObject(entry) || !isLogId(entry.id) || RESERVED_ID.test(entry.id) || !CATEGORIES.includes(entry.category)) return null;
-  // Checked as it's saved, so "Web " or "web\u0000" can't pass for it either
-  const source = clip(entry.source, 32);
-  if (RESERVED_KINDS.includes(entry.kind) || source.toLowerCase() === 'web') return null;
+// What's kept of a log entry that happened `at`, or null without a message. `maxArg` is how long its arguments can be.
+function logFields(entry, at, maxArg) {
   const message = clip(entry.message, 1000, { multiline: true });
   if (!message) return null;
   return withoutEmpty({
@@ -68,25 +73,40 @@ function cleanLogEntry(entry, now) {
     category: entry.category,
     kind: typeof entry.kind === 'string' && KIND.test(entry.kind) ? entry.kind : null,
     level: LEVELS.includes(entry.level) ? entry.level : 'info',
-    at: logTime(entry.at, now),
+    at,
     message,
     count: parseInteger(entry.count, 1, 1_000_000) ?? 1,
     actor: logUser(entry.actor),
     target: logUser(entry.target),
     command: clip(entry.command, 64),
-    args: flatObject(entry.args, 12, 300),
+    args: flatObject(entry.args, 12, maxArg, MAX_ARGS),
     ok: typeof entry.ok === 'boolean' ? entry.ok : null,
     error: clip(entry.error, 200),
-    source,
-    details: flatObject(entry.details, 12, 2000),
+    source: clip(entry.source, 32),
+    details: flatObject(entry.details, 12, 2000, MAX_DETAILS),
   });
 }
 
-// How many entries an insert saved, when the only ones it couldn't save were already there
-function insertedDespiteDuplicates(err) {
-  const writeErrors = [].concat(err.writeErrors ?? []);
-  if (!writeErrors.length || !writeErrors.every((writeError) => writeError.code === 11000)) throw err;
-  return err.result?.insertedCount ?? 0;
+// A log entry as a game server sends it, or null when it isn't an object or its ID, category or message is missing or
+// invalid (or it's one only the website writes)
+function cleanLogEntry(entry, now) {
+  if (!isObject(entry) || !isLogId(entry.id) || RESERVED_ID.test(entry.id) || !CATEGORIES.includes(entry.category)) return null;
+  // Checked as it's saved, so "Web " or "web\u0000" can't pass for it either
+  if (RESERVED_KINDS.includes(entry.kind) || clip(entry.source, 32).toLowerCase() === 'web') return null;
+  return logFields(entry, logTime(entry.at, now), MAX_ARG.game);
+}
+
+// Saves entries that may be there already. Returns the ones that weren't.
+async function insertNew(model, docs) {
+  try {
+    await model.collection.insertMany(docs, { ordered: false });
+    return docs;
+  } catch (err) {
+    const writeErrors = [].concat(err.writeErrors ?? []);
+    if (!writeErrors.length || !writeErrors.every((writeError) => writeError.code === 11000)) throw err;
+    const duplicates = new Set(writeErrors.map((writeError) => writeError.index));
+    return docs.filter((doc, index) => !duplicates.has(index));
+  }
 }
 
 // Deletes the experience's oldest entries of `category` past how many it can keep
@@ -119,14 +139,63 @@ async function trimCategories(universeId, categories) {
 async function saveLogs(universeId, entries, { jobId, placeId }, now) {
   if (!entries.length) return { accepted: 0, duplicates: 0 };
   const docs = entries.map((entry) => withoutEmpty({ universeId, ...entry, jobId, placeId, receivedAt: now }));
-  let accepted;
-  try {
-    accepted = (await SrxLog.collection.insertMany(docs, { ordered: false })).insertedCount;
-  } catch (err) {
-    accepted = insertedDespiteDuplicates(err);
-  }
+  const added = await insertNew(SrxLog, docs);
+  recordLogs(universeId, jobId, added);
   await trimCategories(universeId, entries.map((entry) => entry.category));
-  return { accepted, duplicates: entries.length - accepted };
+  return { accepted: added.length, duplicates: entries.length - added.length };
+}
+
+// ---------- entries from a backup ----------
+
+// When backups could first have been made. Anything earlier isn't a real time.
+const FIRST_ENTRY = Date.UTC(2020, 0, 1);
+
+// A log entry from a backup (as logJson and incidentLogJson make them), or null when it can't be one
+function cleanImportedEntry(entry, now) {
+  if (!isObject(entry) || !isLogId(entry.id) || ![...CATEGORIES, INCIDENTS].includes(entry.category)) return null;
+  const at = typeof entry.at === 'string' ? Date.parse(entry.at) : NaN;
+  if (!(at >= FIRST_ENTRY && at <= now + 5 * MINUTE)) return null;
+  const fields = logFields(entry, new Date(at), MAX_ARG.backup);
+  return fields && withoutEmpty({ ...fields, jobId: isJobId(entry.jobId) ? entry.jobId : null, placeId: parseId(entry.placeId) });
+}
+
+// Saves log entries from a backup (from cleanImportedEntry), leaving out the ones the experience still has. Returns how
+// many were added.
+async function importLogs(universeId, entries, now) {
+  const ids = entries.map((entry) => entry.id);
+  const incidentIds = ids.flatMap((id) => (INCIDENT_ID.test(id) ? [id.slice('incident-'.length)] : []));
+  const [logs, incidents] = await Promise.all([
+    SrxLog.find({ universeId, id: { $in: ids } }, { id: 1, _id: 0 }).lean(),
+    incidentIds.length ? SrxIncident.find({ _id: { $in: incidentIds }, universeId }, { _id: 1 }).lean() : [],
+  ]);
+  const known = new Set([...logs.map((log) => log.id), ...incidents.map((incident) => `incident-${incident._id}`)]);
+  const docs = entries.filter((entry) => !known.has(entry.id)).map((entry) => ({ universeId, ...entry, importedAt: now }));
+  return docs.length ? (await insertNew(SrxImportedLog, docs)).length : 0;
+}
+
+// Logs that someone imported a backup, with how much of it was new so far. `importId` is the same for all of its pieces.
+async function logImport(universeId, importId, user, exportedAt, added) {
+  const now = new Date();
+  await SrxLog.collection.updateOne(
+    { universeId, id: `web-import-${importId}` },
+    {
+      $setOnInsert: {
+        category: 'moderation',
+        kind: 'web-action',
+        level: 'info',
+        at: now,
+        message: `${user.username} imported a backup on the web panel`,
+        count: 1,
+        actor: { userId: user.userId, username: user.username },
+        ok: true,
+        source: 'web',
+        receivedAt: now,
+        'details.backupFrom': exportedAt.toISOString(),
+      },
+      $inc: Object.fromEntries(Object.entries(added).map(([kind, count]) => [`details.${kind}`, count])),
+    },
+    { upsert: true }
+  );
 }
 
 // ---------- actions taken on the web panel ----------
@@ -236,6 +305,8 @@ const logJson = (log) => ({
   details: log.details ?? null,
   jobId: log.jobId ?? null,
   placeId: log.placeId ?? null,
+  // From a backup the experience's owner imported
+  ...(log.importedAt ? { imported: true } : {}),
 });
 
 // A player the game caught spamming SRX's remotes (an SrxIncident), as an entry of the Logs page. Discord IDs and IP
@@ -295,27 +366,28 @@ const newestFirst = (a, b) => b.at - a.at || (String(a._id) < String(b._id) ? 1 
 
 // A page of an experience's logs, newest first: entries of `categories` (with the spam incidents when they include
 // "incidents"), matching `search` (text), `userId` (who did it or had it done to them) and `jobId`, from `before` (a
-// parsed cursor) on. Entries and incidents are each read up to a page and merged by time, so the next page carries on
-// right after the last entry on this one. Returns { logs, nextCursor }.
+// parsed cursor) on. Entries, imported ones and incidents are each read up to a page and merged by time, so the next page
+// carries on right after the last entry on this one. Returns { logs, nextCursor }.
 async function findLogs(universeId, { categories, levels = null, search = '', userId = null, jobId = null, before = null, limit }) {
   const pattern = search ? { $regex: escapeRegExp(search), $options: 'i' } : null;
   const after = (field) => (before ? { [field]: { $lte: before.at }, $nor: [{ [field]: before.at, _id: { $gte: before.id } }] } : {});
-  const reads = [];
-
-  const logCategories = categories.filter((category) => category !== INCIDENTS);
-  if (logCategories.length) {
-    const and = [categoryFilter(logCategories, levels)];
+  const readEntries = (model, entryCategories) => {
+    const and = [categoryFilter(entryCategories, levels)];
     if (pattern) and.push({ $or: ['message', 'actor.username', 'target.username', 'command'].map((field) => ({ [field]: pattern })) });
     if (userId) and.push({ $or: [{ 'actor.userId': userId }, { 'target.userId': userId }] });
-    const filter = { universeId, ...(jobId ? { jobId } : {}), ...after('at'), $and: and };
-    reads.push(
-      SrxLog.find(filter)
-        .sort({ at: -1, _id: -1 })
-        .limit(limit + 1)
-        .lean()
-        .then((rows) => rows.map((row) => ({ at: row.at, _id: row._id, json: logJson(row) })))
-    );
-  }
+    return model
+      .find({ universeId, ...(jobId ? { jobId } : {}), ...after('at'), $and: and })
+      .sort({ at: -1, _id: -1 })
+      .limit(limit + 1)
+      .maxTimeMS(MAX_QUERY_TIME)
+      .lean()
+      .then((rows) => rows.map((row) => ({ at: row.at, _id: row._id, json: logJson(row) })));
+  };
+
+  // Imported spam reports are kept with the rest of what was imported
+  const reads = [readEntries(SrxImportedLog, categories)];
+  const logCategories = categories.filter((category) => category !== INCIDENTS);
+  if (logCategories.length) reads.push(readEntries(SrxLog, logCategories));
   if (categories.includes(INCIDENTS)) {
     const filter = { universeId, source: 'game-remote', ...after('lastAt') };
     if (pattern) filter.$or = [{ robloxUsername: pattern }, { route: pattern }];
@@ -325,6 +397,7 @@ async function findLogs(universeId, { categories, levels = null, search = '', us
       SrxIncident.find(filter)
         .sort({ lastAt: -1, _id: -1 })
         .limit(limit + 1)
+        .maxTimeMS(MAX_QUERY_TIME)
         .lean()
         .then((rows) => rows.map((row) => ({ at: row.lastAt, _id: row._id, json: incidentLogJson(row) })))
     );
@@ -344,6 +417,9 @@ module.exports = {
   categoriesFor,
   cleanLogEntry,
   saveLogs,
+  cleanImportedEntry,
+  importLogs,
+  logImport,
   logWebAction,
   logActionResult,
   parseCursor,

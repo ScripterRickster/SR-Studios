@@ -41,13 +41,13 @@ function createSrxRouter(client, { hostedNotice = false } = {}) {
   // Universes game servers asked about that aren't connected. Connecting one takes it out straight away, as game servers
   // stop sending requests after being told their experience isn't connected.
   const unconnected = createCache(10_000);
-  // Key hashes of connected universes, so floods of wrong keys don't each reach the database. Replacing a key or
-  // disconnecting takes it out straight away.
-  const keyHashes = createCache(10_000);
+  // What game servers' requests need to know about connected ones (see gameApi.js), like the hash of their key. Replacing a
+  // key or disconnecting takes it out straight away.
+  const connections = createCache(10_000);
 
-  router.use('/api/srx/v1/game', createGameRouter(limiters, { unconnected, keyHashes }));
+  router.use('/api/srx/v1/game', createGameRouter(limiters, { unconnected, connections }));
   router.use(auth.router);
-  router.use('/api/srx', createPanelRouter(limiters, { unconnected, keyHashes }));
+  router.use('/api/srx', createPanelRouter(limiters, { unconnected, connections }));
 
   router.get(['/srx', '/srx/admin'], (req, res) => {
     if (isRateLimited(req, res, limiters.public, hashIp(req.ip), { source: 'web' }, { page: true })) return;

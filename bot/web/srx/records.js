@@ -1,6 +1,8 @@
+const SrxExperience = require('../../models/SrxExperience');
 const SrxStaff = require('../../models/SrxStaff');
 const SrxInfraction = require('../../models/SrxInfraction');
 const SrxAction = require('../../models/SrxAction');
+const SrxImportedLog = require('../../models/SrxImportedLog');
 const { unlessDown } = require('../../db');
 const { createCache } = require('./access');
 const { logActionResult } = require('./logs');
@@ -29,7 +31,7 @@ const MAX_PLACES = 200;
 // Around an update, servers on the old and the new version can start in either order
 const UPDATE_OVERLAP = 10 * MINUTE;
 // Rows an experience can have stored. Past these, rows it already has are still updated, but no new ones are added.
-const MAX_STORED = { infractions: 250_000, staff: 5000 };
+const MAX_STORED = { infractions: 250_000, staff: 5000, importedLogs: 100_000 };
 // Stored rows are counted at most every 10 minutes. In between, rows added are added to the count.
 const STORED_COUNT_TTL = 10 * MINUTE;
 // "Permanent", "7 Days", or "7 Day(s)" as SRX V3's Ban command writes it, with decimals allowed ("0.5 Day(s)")
@@ -53,9 +55,9 @@ const resultDespiteDuplicates = (err) => {
 // ---------- how many rows an experience has stored ----------
 
 const storedCounts = createCache(10_000);
-const STORED_MODELS = { infractions: SrxInfraction, staff: SrxStaff };
+const STORED_MODELS = { infractions: SrxInfraction, staff: SrxStaff, importedLogs: SrxImportedLog };
 
-// Whether an experience can add more rows of `kind` ('infractions' or 'staff')
+// Whether an experience can add more rows of `kind` (one of MAX_STORED)
 async function hasRoom(kind, universeId) {
   const stored = await storedCounts.remember(`${kind}:${universeId}`, STORED_COUNT_TTL, async () => ({
     count: await STORED_MODELS[kind].countDocuments({ universeId }),
@@ -363,35 +365,34 @@ function parseDataStoreInfractions(value) {
     .filter(Boolean);
 }
 
-// Adds or updates infractions of `targetId`. Infractions deleted on the website stay deleted.
-function infractionUpsert(universeId, targetId, item, now) {
+// What's stored of an infraction of `targetId` (from cleanInfraction)
+function infractionFields(targetId, item, now) {
   const durationSeconds = item.type === 'Ban' ? banSeconds(item.duration) : null;
   return {
-    updateOne: {
-      filter: { universeId, infractionId: item.infractionId },
-      update: {
-        $set: {
-          ...item,
-          targetId,
-          durationSeconds,
-          endsAt: durationSeconds ? new Date((item.time + durationSeconds) * 1000) : null,
-          updatedAt: now,
-        },
-      },
-      upsert: true,
-    },
+    ...item,
+    targetId,
+    durationSeconds,
+    endsAt: durationSeconds ? new Date((item.time + durationSeconds) * 1000) : null,
+    updatedAt: now,
   };
 }
 
+// Adds or updates infractions of `targetId`. Infractions deleted on the website stay deleted.
+const infractionUpsert = (universeId, targetId, item, now) => ({
+  updateOne: { filter: { universeId, infractionId: item.infractionId }, update: { $set: infractionFields(targetId, item, now) }, upsert: true },
+});
+
 // Writes infraction changes for an experience (from infractionUpsert, or deletions). Once it has as many infractions as
-// it can store, the ones it has are still updated but no new ones are added. Returns { full }: whether that's the case.
+// it can store, the ones it has are still updated but no new ones are added. Returns { full, added }: whether that's the
+// case, and how many were new.
 async function writeInfractions(universeId, ops) {
-  if (!ops.length) return { full: false };
+  if (!ops.length) return { full: false, added: 0 };
   const full = ops.some((op) => op.updateOne?.upsert) && !(await hasRoom('infractions', universeId));
   const writes = full ? ops.map((op) => (op.updateOne?.upsert ? { updateOne: { ...op.updateOne, upsert: false } } : op)) : ops;
   const result = await SrxInfraction.bulkWrite(writes, { ordered: false }).catch(resultDespiteDuplicates);
-  countStored('infractions', universeId, result?.upsertedCount ?? 0);
-  return { full };
+  const added = result?.upsertedCount ?? 0;
+  countStored('infractions', universeId, added);
+  return { full, added };
 }
 
 const saveInfractions = (universeId, targetId, items, now) =>
@@ -504,8 +505,36 @@ const webAction = (action) => ({
 
 // ---------- game servers ----------
 
+// The ones running now, of an experience's `servers`
 const freshServers = (experience, now = Date.now()) =>
   (experience.servers ?? []).filter((server) => server.lastSeen && new Date(server.lastSeen).getTime() >= now - SERVER_TIMEOUT);
+
+// The same as a query. Experiences can have thousands of servers with hundreds of players, so what's only about one player
+// or the staff is left to the database.
+const isFresh = () => ({ $gte: new Date(Date.now() - SERVER_TIMEOUT) });
+
+const hasServers = async (universeId) => Boolean(await SrxExperience.exists({ universeId, 'servers.lastSeen': isFresh() }));
+
+// The job ID of the server a player is in, or null
+async function serverOf(universeId, userId) {
+  const found = await SrxExperience.findOne({ universeId }, { servers: { $elemMatch: { lastSeen: isFresh(), players: userId } } }).lean();
+  return found?.servers?.[0]?.jobId ?? null;
+}
+
+// The staff records of the (first 100) staff members in a server, highest rank first
+async function findStaffOnline(universeId) {
+  const userIds = (await SrxStaff.find({ universeId }, { _id: 0, userId: 1 }).lean()).map((member) => member.userId);
+  if (!userIds.length) return [];
+  const servers = await SrxExperience.aggregate([
+    { $match: { universeId } },
+    { $project: { 'servers.lastSeen': 1, 'servers.players': 1 } },
+    { $unwind: '$servers' },
+    { $match: { 'servers.lastSeen': isFresh(), 'servers.players': { $in: userIds } } },
+    { $project: { _id: 0, staff: { $setIntersection: ['$servers.players', userIds] } } },
+  ]);
+  const online = [...new Set(servers.flatMap(({ staff }) => staff))];
+  return online.length ? SrxStaff.find({ universeId, userId: { $in: online } }).sort({ rankId: -1, userId: 1 }).limit(100).lean() : [];
+}
 
 module.exports = {
   SERVER_TIMEOUT,
@@ -527,6 +556,9 @@ module.exports = {
   parseDataStoreInfractions,
   banSeconds,
   banDuration,
+  hasRoom,
+  countStored,
+  infractionFields,
   infractionUpsert,
   writeInfractions,
   saveInfractions,
@@ -538,5 +570,8 @@ module.exports = {
   gameAction,
   webAction,
   freshServers,
+  hasServers,
+  serverOf,
+  findStaffOnline,
   unixNow,
 };

@@ -1928,6 +1928,315 @@ a.srx-experience:hover {
   font-size: 0.82rem;
 }
 
+/* ---------- insights ---------- */
+
+.srx-insights {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.5rem;
+}
+
+.srx-tiles {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.srx-tile {
+  display: grid;
+  grid-template-rows: auto auto 1fr;
+  align-content: start;
+  gap: 0.2rem;
+  min-width: 0;
+  padding: 0.9rem 1rem;
+  border: 1px solid var(--card-border);
+  border-radius: var(--card-radius);
+  background: var(--surface);
+}
+
+.srx-tile-label {
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.srx-tile-value {
+  font-size: 1.5rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+}
+
+.srx-trend {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.srx-trend-good {
+  color: #7be3aa;
+}
+
+.srx-trend-bad {
+  color: #ff9a9b;
+}
+
+/* Two sections next to each other, where there's room */
+.srx-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  gap: 1.5rem;
+}
+
+.srx-columns .srx-section {
+  grid-template-rows: auto 1fr;
+}
+
+.srx-chart {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.6rem;
+}
+
+.srx-chart-canvas {
+  position: relative;
+  height: 210px;
+  touch-action: pan-y;
+}
+
+.srx-chart-drawing {
+  display: block;
+  overflow: visible;
+}
+
+.srx-series-average {
+  --series: var(--accent);
+}
+
+.srx-series-peak {
+  --series: #8b95ad;
+}
+
+.srx-series-ban {
+  --series: var(--danger);
+}
+
+.srx-series-kick {
+  --series: var(--warning);
+}
+
+.srx-series-warn {
+  --series: #f5e36b;
+}
+
+.srx-chart-line {
+  stroke: var(--line);
+}
+
+.srx-chart-guide {
+  stroke: var(--text);
+  stroke-opacity: 0.4;
+}
+
+.srx-chart-label {
+  fill: var(--muted);
+  font-size: 11px;
+}
+
+.srx-chart-path {
+  fill: none;
+  stroke: var(--series);
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+.srx-chart-path.srx-series-peak {
+  stroke-width: 1.25;
+}
+
+.srx-chart-area {
+  fill: color-mix(in srgb, var(--series) 16%, transparent);
+}
+
+.srx-chart-dot,
+.srx-chart-bar {
+  fill: var(--series);
+}
+
+.srx-chart-tip {
+  position: absolute;
+  top: 0;
+  z-index: 1;
+  display: grid;
+  gap: 0.2rem;
+  padding: 0.5rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #0d111f;
+  font-size: 0.8rem;
+  white-space: nowrap;
+  pointer-events: none;
+  transform: translateX(12px);
+}
+
+.srx-chart-tip-before {
+  transform: translateX(calc(-100% - 12px));
+}
+
+.srx-chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem 1rem;
+  margin: 0;
+  padding: 0;
+  color: var(--muted);
+  font-size: 0.82rem;
+  list-style: none;
+}
+
+.srx-chart-swatch {
+  display: inline-block;
+  width: 0.65rem;
+  height: 0.65rem;
+  margin-right: 0.4rem;
+  border-radius: 3px;
+  background: var(--series);
+}
+
+.srx-chart-table .srx-table-wrap {
+  max-height: 20rem;
+  margin-top: 0.6rem;
+  overflow: auto;
+}
+
+.srx-chart-table tbody th {
+  border-top: 1px solid var(--line);
+  color: var(--text);
+  font-size: inherit;
+  font-weight: 500;
+  letter-spacing: normal;
+  text-transform: none;
+}
+
+/* The week by the hour. The script sets how busy (--busy) and how covered (--covered) each hour is. */
+.srx-week {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 2px;
+  table-layout: fixed;
+  font-size: 0.75rem;
+}
+
+.srx-week th {
+  padding: 0;
+  color: var(--muted);
+  font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.srx-week th:first-child,
+.srx-week thead td {
+  width: 2.6rem;
+}
+
+.srx-week tbody td {
+  position: relative;
+  height: 1.5rem;
+  padding: 0;
+  border-radius: 3px;
+  background: color-mix(in srgb, color-mix(in srgb, var(--accent) var(--covered), var(--danger)) var(--busy), transparent);
+}
+
+.srx-week tbody td:hover {
+  outline: 2px solid var(--text);
+}
+
+.srx-week tbody .srx-week-empty {
+  background: rgba(163, 171, 189, 0.08);
+}
+
+.srx-week-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem 0.6rem;
+  font-size: 0.8rem;
+}
+
+.srx-week-scale {
+  width: 6rem;
+  height: 0.65rem;
+  border-radius: 999px;
+  background: linear-gradient(to right in srgb, var(--danger), var(--accent));
+}
+
+.srx-gaps,
+.srx-offenders,
+.srx-bars {
+  display: grid;
+  gap: 0.6rem;
+  margin: 0;
+  padding: 0;
+  font-size: 0.9rem;
+  list-style: none;
+}
+
+.srx-gaps li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 0.6rem;
+}
+
+.srx-offenders li {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+}
+
+.srx-offender-main {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+
+.srx-bars li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.25rem 0.8rem;
+}
+
+.srx-bar-label {
+  overflow-wrap: anywhere;
+}
+
+/* The script sets --share, compared with the longest one */
+.srx-bar {
+  grid-column: 1 / -1;
+  width: max(4px, var(--share));
+  height: 0.35rem;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+/* ---------- data ---------- */
+
+.srx-backup-parts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem 1.4rem;
+}
+
+.srx-import {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+}
+
+.srx-progress {
+  width: 100%;
+  height: 0.7rem;
+  accent-color: var(--accent);
+}
+
 .srx-rail {
   display: flex;
   flex-direction: column;
@@ -2197,8 +2506,13 @@ a.srx-experience:hover {
 }
 
 @media (max-width: 520px) {
-  .srx-stats {
+  .srx-stats,
+  .srx-tiles {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .srx-tile {
+    padding: 0.75rem;
   }
 
   .srx-stat {
