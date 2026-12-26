@@ -556,13 +556,14 @@ function reportedTime(value, now, fallback = new Date(now)) {
 // What a game server sent back with an acknowledgement, kept small: text cut to 500 characters, 3 levels, 30 items in each, and
 // about MAX_RESULT characters altogether (`room` has what's left of them)
 function cleanResult(value, depth = 0, room = { left: MAX_RESULT }) {
+  // Everything counts for a bit, or there could be any number of empty texts
+  room.left -= 8;
   if (room.left <= 0) return null;
   if (typeof value === 'string') {
     const text = clip(value, Math.min(500, room.left), { multiline: true });
     room.left -= text.length;
     return text;
   }
-  room.left -= 8;
   if (typeof value === 'number') return Number.isFinite(value) ? value : null;
   if (typeof value === 'boolean' || value == null) return value ?? null;
   if (depth >= 3) return null;

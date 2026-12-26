@@ -43,7 +43,7 @@ const MINUTE = 60 * 1000;
 const BODY_LIMIT = 32 * 1024;
 // Backups are imported in pieces, which are bigger than anything else sent here and can take a while on slow connections
 const IMPORT_BODY_LIMIT = 1024 * 1024;
-const IMPORT_DEADLINE = 2 * MINUTE;
+const IMPORT_DEADLINE = MINUTE;
 // How much of a backup counts as one of its rows at least, so a few big ones are limited like many small ones
 const IMPORT_ROW_SIZE = 2048;
 const BANS_PAGE = 50;
@@ -610,7 +610,7 @@ function createPanelRouter(limiters, { unconnected, connections } = {}) {
   const requests = new Gate(100, { each: 8, waiting: 600, waitingEach: 40 });
   const bodies = { arriving: new Gate(4 * MB, { each: MB / 2 }), handling: new Gate(8 * MB, { each: 2 * MB, waiting: Infinity }) };
   const imports = {
-    arriving: new Gate(4 * IMPORT_BODY_LIMIT, { each: IMPORT_BODY_LIMIT, waitingEach: 2 * IMPORT_BODY_LIMIT }),
+    arriving: new Gate(16 * IMPORT_BODY_LIMIT, { each: IMPORT_BODY_LIMIT, waitingEach: 2 * IMPORT_BODY_LIMIT }),
     handling: new Gate(READ_BODY * IMPORT_BODY_LIMIT, { waiting: Infinity }),
   };
   const listing = new Gate(6, { each: 1, waiting: 100, waitingEach: 8 });
