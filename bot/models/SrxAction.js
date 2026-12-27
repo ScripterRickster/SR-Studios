@@ -18,6 +18,8 @@ const actionSchema = new mongoose.Schema({
   error: String,
   createdAt: { type: Date, default: Date.now },
   completedAt: Date,
+  // A lookup that was deleted from the panel's list. What it found out about a ban is still used until it expires.
+  hidden: Boolean,
   // Set when the action completes or fails. MongoDB deletes it at this time.
   expiresAt: { type: Date, expires: 0 },
 });

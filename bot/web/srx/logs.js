@@ -432,8 +432,8 @@ async function findLogs(universeId, { categories, levels = null, search = '', us
 // The ID of the entry with what `user` deleted in the last few minutes
 const deletionId = (user) => `web-deletion-${user.userId}-${Math.floor(Date.now() / DELETION_WINDOW)}`;
 
-// Logs that `user` deletes entries, with how many of each category (`amounts`), added to what they deleted in the last few
-// minutes (or in place of that, with `over`). This comes before deleting them, so nothing can go without a trace: when
+// Logs that `user` deletes entries or finished actions, with how many of each category (`amounts`, with the actions as
+// `actions`), added to what they deleted in the last few minutes (or in place of that, with `over`). This comes before deleting them, so nothing can go without a trace: when
 // that then fails, the log says more than what's gone. Only one deletion runs at a time for an experience.
 async function logDeletion(universeId, user, amounts, { over = false } = {}) {
   const now = new Date();
@@ -444,11 +444,16 @@ async function logDeletion(universeId, user, amounts, { over = false } = {}) {
     const name = DELETION_DETAILS[category] ?? category;
     details[name] = (details[name] ?? 0) + amount;
   }
-  const total = Object.values(details).reduce((sum, amount) => sum + amount, 0);
+  const { actions = 0, ...entries } = details;
+  const total = Object.values(entries).reduce((sum, amount) => sum + amount, 0);
+  const what = [
+    total ? `${total} log ${total === 1 ? 'entry' : 'entries'}` : null,
+    actions ? `${actions} finished action${actions === 1 ? '' : 's'}` : null,
+  ].filter(Boolean);
   await SrxLog.collection.updateOne(
     { universeId, id },
     {
-      $set: { at: now, message: `${user.username} deleted ${total} log ${total === 1 ? 'entry' : 'entries'} on the web panel`, details },
+      $set: { at: now, message: `${user.username} deleted ${what.join(' and ')} on the web panel`, details },
       $setOnInsert: {
         category: 'moderation',
         kind: 'web-action',

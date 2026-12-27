@@ -1175,9 +1175,36 @@ function createPanelRouter(limiters, { unconnected, connections } = {}) {
     if (limit === null) throw badRequest('limit must be a whole number from 1 to 100.');
     await records.failExpiredLeases(universeId, new Date());
     await through(bigPages, user.userId, async () => {
-      const actions = await SrxAction.find({ universeId }).sort({ createdAt: -1 }).limit(limit).lean();
+      const actions = await SrxAction.find(records.listedFilter(universeId)).sort({ createdAt: -1 }).limit(limit).lean();
       res.json({ actions: actions.map(records.webAction) });
     });
+  });
+
+  // Deleting finished actions from that list, for the experience's owner: they show what staff did, like the Moderation
+  // logs. How many there are, and the `until` to delete those with:
+  router.get('/experiences/:universeId/actions/count', experienceRoute, requireOwner, async (req, res) => {
+    const until = new Date();
+    res.json({ count: await records.countFinishedActions(res.locals.experience.universeId, until), until: until.toISOString() });
+  });
+
+  router.delete('/experiences/:universeId/actions', experienceRoute, requireOwner, async (req, res) => {
+    const { user, experience: { universeId } } = res.locals;
+    const until = dateParam(req.query, 'until');
+    if (!until) throw badRequest('until is missing.');
+    if (isOverTime(req, res)) return;
+    const deleted = await timed(searching, res.locals, () => records.deleteFinishedActions(universeId, user, until));
+    if (deleted) console.log(`SRX Web Panel: ${user.username} deleted ${deleted} finished actions of experience ${universeId}`);
+    res.json({ ok: true, deleted });
+  });
+
+  router.delete('/experiences/:universeId/actions/:actionId', experienceRoute, requireOwner, async (req, res) => {
+    const { user, experience: { universeId } } = res.locals;
+    const { actionId } = req.params;
+    if (isOverTime(req, res)) return;
+    const deleted =
+      OBJECT_ID.test(actionId) && (await timed(searching, res.locals, () => records.deleteFinishedActions(universeId, user, new Date(), actionId)));
+    if (!deleted) throw new RequestError(404, 'not_found', "That action hasn't finished yet, or has already been deleted.");
+    res.json({ ok: true });
   });
 
   // Every infraction, newest first: ?type=<infractions.TYPES, separated by commas>&user=<a username or user ID, for what

@@ -5,7 +5,7 @@ const SrxAction = require('../../models/SrxAction');
 const SrxImportedLog = require('../../models/SrxImportedLog');
 const { unlessDown } = require('../../db');
 const { createCache } = require('./access');
-const { logActionResult } = require('./logs');
+const { logActionResult, logDeletion } = require('./logs');
 const { isObject, list, bool, parseId, parseInteger, clip, colour, assetId, fraction, isInfractionId } = require('./validate');
 
 const MINUTE = 60 * 1000;
@@ -481,6 +481,32 @@ async function claimActions(universeId, jobId, limit, now, version) {
   return claimed;
 }
 
+// The actions on the panel's list
+const listedFilter = (universeId) => ({ universeId, hidden: { $ne: true } });
+
+// The ones that had finished by `until`, which can be deleted from it
+const finishedFilter = (universeId, until) => ({
+  ...listedFilter(universeId),
+  status: { $in: ['completed', 'failed'] },
+  completedAt: { $not: { $gt: until } },
+});
+
+const countFinishedActions = (universeId, until) => SrxAction.countDocuments(finishedFilter(universeId, until));
+
+// Deletes finished actions (all of them, or only the one with `id`) from the panel's list, and logs that `user` did, which
+// comes first like for logs. What the actions did stays, and so do their own entries in the logs. Returns how many there
+// were.
+async function deleteFinishedActions(universeId, user, until, id = null) {
+  const filter = { ...finishedFilter(universeId, until), ...(id ? { _id: id } : {}) };
+  const count = await SrxAction.countDocuments(filter);
+  if (!count) return 0;
+  await logDeletion(universeId, user, { actions: count });
+  // What a lookup found out is still used on the player's page, so only who asked for it goes
+  await SrxAction.updateMany({ ...filter, type: 'lookup', status: 'completed' }, { $set: { hidden: true }, $unset: { actor: 1 } });
+  await SrxAction.deleteMany(filter);
+  return count;
+}
+
 // An action as game servers get it. A command always has its arguments, even when there are none (the database leaves
 // empty objects out).
 const gameAction = (action) => ({
@@ -537,6 +563,9 @@ async function findStaffOnline(universeId) {
 }
 
 module.exports = {
+  listedFilter,
+  countFinishedActions,
+  deleteFinishedActions,
   SERVER_TIMEOUT,
   MAX_ATTEMPTS,
   MAX_STORED,

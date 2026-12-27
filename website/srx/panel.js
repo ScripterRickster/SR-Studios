@@ -1656,6 +1656,9 @@
     return words === words.toUpperCase() ? `${words.charAt(0)}${words.slice(1).toLowerCase()}` : words;
   }
 
+  // A small bin in the corner of something in a list
+  const deleteIcon = (label, onClick) => element('button', { type: 'button', class: 'srx-log-delete', 'aria-label': label, title: label, onClick }, icon('trash', 14));
+
   // The rank a rank change gives, in its colour
   function givenRank(panel, action) {
     const { rankId } = action.params ?? {};
@@ -1673,7 +1676,8 @@
       .map(([key, value]) => `${paramLabel(key)}: ${isUser(key) ? `#${value}` : value}`);
   }
 
-  function actionItem(panel, action) {
+  // `onDelete` deletes it from the list, for people who can
+  function actionItem(panel, action, onDelete = null) {
     const [label, kind] = STATUS[action.status] ?? [action.status, 'muted'];
     const command = action.type === 'command';
     const params = action.params ?? {};
@@ -1717,7 +1721,8 @@
           action.error ? element('span', { class: 'srx-error-text', text: ` · ${action.error}` }) : null
         )
       ),
-      badge(label, kind)
+      badge(label, kind),
+      onDelete ? deleteIcon('Delete this action from the list', () => onDelete(action)) : null
     );
   }
 
@@ -2380,34 +2385,116 @@
   // ---------- actions ----------
 
   function renderActions({ panel, content, scope }) {
+    // They show what staff did, so only the experience's owner can delete them
+    const owner = panel.data.me.permissions.manageConnection;
+    const path = `/experiences/${panel.universeId}/actions`;
     const list = element('ul', { class: 'srx-list' });
     const status = element('div', {}, loading('Loading actions…'));
+    // The IDs of the actions on the page, and what it was drawn from
+    let shown = [];
+    let drawn = null;
+    let generation = 0;
     let busy = false;
     let waiting = false;
 
     async function load() {
-      if (busy) return;
+      const mine = (generation += 1);
       busy = true;
       try {
-        const data = await api(`/experiences/${panel.universeId}/actions?limit=50`);
-        if (!scope.alive) return;
-        fill(list, data.actions.map((action) => actionItem(panel, action)));
-        waiting = data.actions.some((action) => action.status === 'pending' || action.status === 'claimed');
+        const data = await api(`${path}?limit=50`);
+        if (!scope.alive || mine !== generation) return;
+        const isWaiting = (action) => action.status === 'pending' || action.status === 'claimed';
+        // Nothing changed, so everything keeps its place (and focus)
+        if (drawn === JSON.stringify(data.actions)) {
+          for (const time of list.querySelectorAll('time')) time.textContent = relative(time.dateTime);
+          return;
+        }
+        drawn = JSON.stringify(data.actions);
+        shown = data.actions.map((action) => action.id);
+        fill(list, data.actions.map((action) => actionItem(panel, action, owner && !isWaiting(action) ? deleteAction : null)));
+        waiting = data.actions.some(isWaiting);
         fill(
           status,
-          data.actions.length ? null : card(muted('Nothing has been done on the panel yet.')),
+          data.actions.length ? null : card(muted('There are no recent actions.')),
           waiting ? element('p', { class: 'srx-muted srx-small', text: 'Updating every few seconds while actions are waiting for a game server.' }) : null
         );
       } catch (err) {
-        if (scope.alive) fill(status, alertBox(err.message, 'error'));
+        if (!scope.alive || mine !== generation) return;
+        // Drawn again once it works, without this
+        drawn = null;
+        fill(status, alertBox(err.message, 'error'));
       } finally {
-        busy = false;
+        if (mine === generation) busy = false;
       }
     }
 
-    // Keeps checking while something is waiting for a game server
+    const refresh = button('Refresh', { small: true, iconName: 'refresh', onClick: load });
+
+    async function deleteAction(action) {
+      const name = action.type === 'command' ? action.params?.command || 'Command' : ACTION_NAMES[action.type] ?? action.type;
+      const target = action.targetId ? (action.targetName ? `@${action.targetName}` : `#${action.targetId}`) : null;
+      let tried = false;
+      const deleted = await openDialog({
+        title: 'Delete this action from the list?',
+        intro: [name, target, `by ${action.actor?.username ? `@${action.actor.username}` : 'unknown'}`].filter(Boolean).join(' · '),
+        body: [
+          muted("Only the record of it is deleted. What it did stays, and so does its own entry in the logs."),
+          muted("This can't be undone. The logs will say that you deleted an action."),
+        ],
+        submitLabel: 'Delete',
+        submitKind: 'danger',
+        onSubmit: () => {
+          tried = true;
+          return api(`${path}/${encodeURIComponent(action.id)}`, { method: 'DELETE' });
+        },
+      });
+      if (deleted) toast('Action deleted from the list.');
+      // It can be gone when it went wrong, too, and its button with it
+      if (!tried || !scope.alive) return;
+      const index = shown.indexOf(action.id);
+      await load();
+      (list.children[index]?.querySelector('.srx-log-delete') ?? refresh).focus();
+    }
+
+    let counting = false;
+    const removeText = element('span', { text: 'Delete all' });
+    async function deleteFinished() {
+      if (counting) return;
+      counting = true;
+      removeText.textContent = 'Counting…';
+      const counted = await api(`${path}/count`).catch((err) => toast(err.message, 'error'));
+      counting = false;
+      removeText.textContent = 'Delete all';
+      if (!counted || !scope.alive) return;
+      if (!counted.count) {
+        toast('There are no finished actions to delete.', 'warning');
+        load();
+        return;
+      }
+      const actions = plural(counted.count, 'finished action');
+      let tried = false;
+      const result = await openDialog({
+        title: `Delete ${actions}?`,
+        intro: 'These are all of them, not only the ones on this page. Actions that are still waiting for a game server stay.',
+        body: [
+          muted('Only the records of them are deleted. What they did stays, and so do their own entries in the logs.'),
+          muted("This can't be undone. The logs will say that you deleted them."),
+        ],
+        submitLabel: `Delete ${actions}`,
+        submitKind: 'danger',
+        onSubmit: () => {
+          tried = true;
+          return api(`${path}?until=${encodeURIComponent(counted.until)}`, { method: 'DELETE' });
+        },
+      });
+      if (result) toast(`${plural(result.deleted, 'finished action')} deleted.`);
+      if (tried && scope.alive) load();
+    }
+
+    // Keeps checking while something is waiting for a game server, but not behind a dialog, which goes back to where it was
+    // opened from
     scope.every(5000, () => {
-      if (waiting && !document.hidden) load();
+      if (waiting && !busy && !document.hidden && !document.querySelector('dialog')) load();
     });
     fill(
       content,
@@ -2416,8 +2503,13 @@
         element(
           'div',
           { class: 'srx-section-tools' },
-          muted('Everything done on the panel, newest first. Game servers pick actions up within seconds.'),
-          button('Refresh', { small: true, iconName: 'refresh', onClick: load })
+          muted('Everything done on the panel, newest first. Game servers pick actions up within seconds. Finished ones are kept for 30 days.'),
+          element(
+            'div',
+            { class: 'srx-actions' },
+            refresh,
+            owner ? button(removeText, { small: true, iconName: 'trash', title: 'Deletes every finished action from the list', onClick: deleteFinished }) : null
+          )
         ),
         list,
         status
@@ -2555,7 +2647,7 @@
         logOutcome(log),
         log.imported ? badge('From a backup', 'muted') : null,
         element('span', { class: 'srx-log-time' }, when(log.at)),
-        onDelete ? element('button', { type: 'button', class: 'srx-log-delete', 'aria-label': 'Delete this entry', title: 'Delete this entry', onClick: () => onDelete(log) }, icon('trash', 14)) : null
+        onDelete ? deleteIcon('Delete this entry', () => onDelete(log)) : null
       ),
       element(
         'p',
@@ -2750,15 +2842,24 @@
     }
 
     async function deleteEntry(log) {
+      let tried = false;
       const deleted = await openDialog({
         title: 'Delete this log entry?',
         intro: log.message.length > 300 ? `${log.message.slice(0, 300)}…` : log.message,
         body: muted("This can't be undone. The logs will say that you deleted an entry."),
         submitLabel: 'Delete',
         submitKind: 'danger',
-        onSubmit: () => api(`/experiences/${panel.universeId}/logs/${encodeURIComponent(log.id)}`, { method: 'DELETE' }),
+        onSubmit: () => {
+          tried = true;
+          return api(`/experiences/${panel.universeId}/logs/${encodeURIComponent(log.id)}`, { method: 'DELETE' });
+        },
       });
-      if (!deleted || !scope.alive) return;
+      if (!tried || !scope.alive) return;
+      if (!deleted) {
+        // It can be gone even so
+        load(true);
+        return;
+      }
       toast('Log entry deleted.');
       const node = shown.get(log.id)?.node;
       if (!node) return;
