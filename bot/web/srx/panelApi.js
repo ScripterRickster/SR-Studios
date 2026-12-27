@@ -521,6 +521,10 @@ function incidentPage(query, filter) {
     }));
 }
 
+// Who did something on this website, for a link to their Roblox profile. The website owner can be without one, when they
+// logged in with Discord.
+const personJson = (person) => (person?.username ? { robloxId: person.robloxId ?? null, username: person.username } : null);
+
 // An experience in the website owner's list (see webAccess.js): who it belongs to, how busy it is and whether it can use
 // the panel. `experience` is null when it was disconnected while turned off.
 function listedJson({ experience, block }, icons, now) {
@@ -532,12 +536,12 @@ function listedJson({ experience, block }, icons, now) {
     rootPlaceId: rootPlaceId ?? null,
     creator: creatorJson(creator),
     connected: Boolean(experience),
-    connectedBy: experience?.connectedBy?.username ?? null,
+    connectedBy: personJson(experience?.connectedBy),
     connectedAt: iso(experience?.connectedAt),
     lastHeartbeatAt: iso(experience?.lastHeartbeatAt),
     version: experience?.version ?? null,
     online: experience ? onlineSummary(experience, now) : { servers: 0, players: 0 },
-    turnedOff: block ? { at: iso(block.turnedOffAt), by: block.turnedOffBy?.username ?? null } : null,
+    turnedOff: block ? { at: iso(block.turnedOffAt), by: personJson(block.turnedOffBy) } : null,
   };
 }
 

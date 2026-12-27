@@ -889,6 +889,11 @@ textarea.srx-input {
   min-width: 0;
 }
 
+.srx-staff-names .srx-user-link {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .srx-staff-names strong {
   max-width: 100%;
   overflow: hidden;

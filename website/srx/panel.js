@@ -1005,6 +1005,8 @@
       return element('a', { class: 'srx-external', href, target: '_blank', rel: 'noopener noreferrer' }, creator.name || String(creator.id), icon('external', 14));
     }
 
+    const personLink = ({ robloxId, username }) => (robloxId ? robloxProfile(robloxId, `@${username}`) : `@${username}`);
+
     // An experience, drawn again in place when its switch is used, so it's easy to undo
     function accessRow(item) {
       const row = element('li', { class: 'srx-access' });
@@ -1042,13 +1044,13 @@
             ? element(
                 'p',
                 { class: 'srx-access-facts srx-muted srx-small' },
-                element('span', {}, `Connected by ${item.connectedBy ? `@${item.connectedBy}` : 'its owner'} `, when(item.connectedAt)),
+                element('span', {}, 'Connected by ', item.connectedBy ? personLink(item.connectedBy) : 'its owner', ' ', when(item.connectedAt)),
                 element('span', {}, 'Last heartbeat: ', item.lastHeartbeatAt ? when(item.lastHeartbeatAt) : 'never'),
                 item.version ? element('span', { text: `SRX ${item.version}` }) : null
               )
             : element('p', { class: 'srx-muted srx-small', text: 'Disconnected by its owner. It can be connected again once this is on.' }),
           turnedOff
-            ? element('p', { class: 'srx-small' }, badge('Turned off', 'danger'), ' ', when(turnedOff.at), turnedOff.by ? ` by @${turnedOff.by}` : null)
+            ? element('p', { class: 'srx-small' }, badge('Turned off', 'danger'), ' ', when(turnedOff.at), turnedOff.by ? [' by ', personLink(turnedOff.by)] : null)
             : element('p', { class: 'srx-small' }, onlineLine(item.online))
         ),
         toggle
@@ -1372,7 +1374,7 @@
     );
   }
 
-  function staffList(staff) {
+  function staffList(panel, staff) {
     if (!staff.length) return muted('No staff are in a server right now.');
     return element(
       'ul',
@@ -1385,7 +1387,11 @@
           element(
             'div',
             { class: 'srx-staff-names' },
-            element('strong', { text: member.displayName || member.username }),
+            appLink(
+              experienceUrl(panel.universeId, 'users', { user: String(member.userId) }),
+              { class: 'srx-user-link' },
+              element('strong', { text: member.displayName || member.username })
+            ),
             rankChip(member.rankName, member.rankColour)
           )
         )
@@ -1820,6 +1826,7 @@
     const stats = element('div', { class: 'srx-stats' });
     const servers = element('div');
     const staff = element('div', { class: 'srx-card' });
+    let staffShown = null;
     const update = ({ experience }) => {
       fill(
         stats,
@@ -1829,7 +1836,10 @@
         stat('clock', 'Last heartbeat', experience.lastHeartbeatAt ? shortAgo(experience.lastHeartbeatAt) : 'Never')
       );
       fill(servers, experience.servers.length ? serversTable(experience.servers) : card(muted('No game servers are running right now.')));
-      fill(staff, staffList(experience.staffOnline));
+      // Only when it changed, so its links keep the focus
+      const online = JSON.stringify(experience.staffOnline);
+      if (online !== staffShown) fill(staff, staffList(panel, experience.staffOnline));
+      staffShown = online;
     };
     update(panel.data);
     panel.onData(update);
