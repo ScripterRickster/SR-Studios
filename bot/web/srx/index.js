@@ -6,6 +6,7 @@ const { hashIp } = require('./crypto');
 const createGameRouter = require('./gameApi');
 const createPanelRouter = require('./panelApi');
 const { createLimiters, isRateLimited } = require('./rateLimit');
+const sendReleases = require('./releases');
 
 // Sent with `root`, so folders above it starting with a dot (like the bot living in one) aren't taken for dotfiles
 const PANEL_DIR = path.join(__dirname, '..', '..', '..', 'website', 'srx');
@@ -47,6 +48,7 @@ function createSrxRouter(client, { hostedNotice = false } = {}) {
 
   router.use('/api/srx/v1/game', createGameRouter(limiters, { unconnected, connections }));
   router.use(auth.router);
+  router.get('/api/srx/releases', sendReleases);
   router.use('/api/srx', createPanelRouter(limiters, { unconnected, connections }));
 
   router.get(['/srx', '/srx/admin'], (req, res) => {
