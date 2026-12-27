@@ -57,6 +57,10 @@ const experienceSchema = new mongoose.Schema({
   bindUsers: [String],
   bindGroups: [Number],
   defaultPanelAccess: Boolean,
+  // Who can delete logs and infractions on the web panel besides the experience's owner, who picks it there: the lowest
+  // rank that can, or "owner" for nobody else. Unset, nobody else can delete logs, and infractions go by the game's own
+  // ManageInfractionRank.
+  webPermissions: { deleteLogs: mongoose.Schema.Types.Mixed, manageInfractions: mongoose.Schema.Types.Mixed },
   openCloud: {
     // AES-256-GCM encrypted (see web/srx/crypto.js). Never sent to the browser.
     encryptedKey: String,

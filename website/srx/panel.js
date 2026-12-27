@@ -91,6 +91,7 @@
     data: [['ellipse', { cx: 12, cy: 5, rx: 8, ry: 3 }], 'M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3'],
     download: ['M12 3v12M7 10l5 5 5-5M5 21h14'],
     upload: ['M12 15V3M7 8l5-5 5 5M5 21h14'],
+    filter: ['M21 4H3l7 8.3V18l4 2v-7.7z'],
   };
 
   function svg(attributes) {
@@ -1313,6 +1314,7 @@
   const TABS = [
     { id: 'overview', label: 'Overview', icon: 'home', render: renderOverview },
     { id: 'bans', label: 'Bans', icon: 'ban', render: renderBans },
+    { id: 'infractions', label: 'Infractions', icon: 'alert', render: renderInfractions },
     { id: 'users', label: 'User lookup', icon: 'search', render: renderLookup },
     { id: 'commands', label: 'Commands', icon: 'server', render: renderCommands },
     { id: 'actions', label: 'Actions', icon: 'list', render: renderActions },
@@ -1562,15 +1564,16 @@
 
   const sendAction = (panel, type, body) => api(`/experiences/${panel.universeId}/actions`, { method: 'POST', body: { type, ...body } });
 
+  const targetField = () =>
+    textField('target', 'Player', {
+      required: true,
+      placeholder: 'Username or user ID',
+      extra: { pattern: '[A-Za-z0-9_]{3,20}|[0-9]{1,20}', title: 'A Roblox username or user ID', spellcheck: 'false' },
+    });
+
   function banFields(panel, { withTarget = true } = {}) {
     return [
-      withTarget
-        ? textField('target', 'Player', {
-            required: true,
-            placeholder: 'Username or user ID',
-            extra: { pattern: '[A-Za-z0-9_]{3,20}|[0-9]{1,20}', title: 'A Roblox username or user ID', spellcheck: 'false' },
-          })
-        : null,
+      withTarget ? targetField() : null,
       reasonField(),
       privateField(),
       durationField(),
@@ -1638,10 +1641,12 @@
   // Where a game put a rank change
   const RANK_PLACES = { server: 'Applied in a server', saved: 'Saved for their next visit' };
 
-  function userLink(panel, userId, username) {
-    return appLink(experienceUrl(panel.universeId, 'users', { user: String(userId) }), {
-      class: 'srx-user-link',
-      text: username ? `@${username}` : `#${userId}`,
+  // Someone's name, leading to the player lookup (which links to their Roblox profile). `user` is their ID, or their
+  // username when that's all there is.
+  function userLink(panel, user, username, className = 'srx-user-link') {
+    return appLink(experienceUrl(panel.universeId, 'users', { user: String(user) }), {
+      class: className,
+      text: username ? `@${username}` : `#${user}`,
     });
   }
 
@@ -1705,12 +1710,51 @@
         element(
           'p',
           { class: 'srx-muted srx-small' },
-          `By @${action.actor?.username ?? 'unknown'} · `,
+          'By ',
+          action.actor?.userId ? userLink(panel, action.actor.userId, action.actor.username) : 'unknown',
+          ' · ',
           when(action.createdAt),
           action.error ? element('span', { class: 'srx-error-text', text: ` · ${action.error}` }) : null
         )
       ),
       badge(label, kind)
+    );
+  }
+
+  // The commands the web panel goes by to know which staff can do what: what they're for, and the tabs where that's done
+  // (besides the Overview)
+  const NEEDED_COMMANDS = {
+    Ban: { does: 'ban', tabs: ['bans', 'users'] },
+    Unban: { does: 'unban', tabs: ['bans', 'users'] },
+    Kick: { does: 'kick', tabs: ['users'] },
+    Warn: { does: 'warn', tabs: ['infractions', 'users'] },
+    GlobalAnnounce: { does: 'make announcements', tabs: [] },
+    SetRank: { does: 'change ranks', tabs: ['users'] },
+  };
+  const wordList = new Intl.ListFormat('en-GB');
+
+  // A warning about the ones `tab` needs that the game doesn't have, or null
+  function missingCommands(panel, tab) {
+    const { experience, me } = panel.data;
+    const missing = experience.missingCommands.filter((name) => tab === 'overview' || NEEDED_COMMANDS[name].tabs.includes(tab));
+    if (!missing.length) return null;
+    const one = missing.length === 1;
+    const [them, are] = one ? ['it', "isn't"] : ['them', "aren't"];
+    return callout(
+      'warning',
+      'alert',
+      `This game is missing ${one ? 'a command' : 'commands'} that the web panel needs`,
+      element(
+        'p',
+        {},
+        element('strong', { text: wordList.format(missing) }),
+        ` ${are} in the game, or turned off. The web panel won't work properly without ${them}: it goes by ${one ? 'this command' : 'these commands'} to know which staff can ${wordList.format(missing.map((name) => NEEDED_COMMANDS[name].does))}, so right now only the experience's owner can do that here.`
+      ),
+      element('p', {
+        text: me.permissions.manageConnection
+          ? `To fix it, put ${them} back into SRX_Commands in your game (every SRX model comes with ${them}), without ExecutableCommand set to false, and publish it.`
+          : `Let the experience's owner know, so they can put ${them} back.`,
+      })
     );
   }
 
@@ -1741,6 +1785,7 @@
       announce: 'Announce',
       setRank: 'Change ranks',
       manageInfractions: 'Delete infractions',
+      deleteLogs: 'Delete logs',
       manageConnection: 'Manage the connection',
     };
     return card(
@@ -1788,6 +1833,7 @@
     fill(
       content,
       experience.lastHeartbeatAt ? null : setupNotice(panel),
+      missingCommands(panel, 'overview'),
       stats,
       section('Game servers', servers),
       section('Staff online', staff),
@@ -1824,7 +1870,7 @@
           { class: 'srx-muted srx-small' },
           'Banned ',
           when(ban.startTime),
-          ban.staff ? ` by ${ban.staff.username ? `@${ban.staff.username}` : `#${ban.staff.userId}`}` : null,
+          ban.staff ? [' by ', userLink(panel, ban.staff.userId, ban.staff.username)] : null,
           ban.expiresAt ? [' · ends ', when(ban.expiresAt)] : null
         )
       ),
@@ -1873,6 +1919,7 @@
     const { permissions } = panel.data.me;
     fill(
       content,
+      missingCommands(panel, 'bans'),
       permissions.ban
         ? section('Ban a player', actionForm(panel, 'ban', banFields(panel), 'Ban player', { kind: 'danger', iconName: 'ban', onSent: () => load(true) }))
         : null,
@@ -2013,48 +2060,169 @@
     );
   }
 
-  function deleteInfraction(panel, item, reload) {
-    return openDialog({
-      title: `Delete this ${String(item.type).toLowerCase()}?`,
+  async function deleteInfraction(panel, item, onDeleted) {
+    const result = await openDialog({
+      title: `Delete this ${item.type === 'Warn' ? 'warning' : String(item.type).toLowerCase()}?`,
       intro: "It's removed from the SRX records and from your game. This can't be undone.",
       submitLabel: 'Delete',
       submitKind: 'danger',
-      onSubmit: async () => {
-        const result = await api(`/experiences/${panel.universeId}/infractions/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
-        done('Infraction deleted.', result);
-        reload();
-        return result;
-      },
+      onSubmit: () => api(`/experiences/${panel.universeId}/infractions/${encodeURIComponent(item.id)}`, { method: 'DELETE' }),
     });
+    if (!result) return;
+    done('Infraction deleted.', result);
+    onDeleted();
   }
 
   const INFRACTION_SOURCES = { web: ' · from the web panel', import: ' · from a backup' };
+
+  // `person` is who got it, unless it's on their own page. `onDeleted` is told once it's been deleted.
+  function infractionItem(panel, item, onDeleted, person = null) {
+    const by = item.staffId ? userLink(panel, item.staffId, item.staffName) : 'SRX (automatic)';
+    const duration = item.duration && item.duration !== 'Not Applicable' ? `${item.duration} · ` : '';
+    return element(
+      'li',
+      { class: 'srx-infraction' },
+      badge(item.type, TYPE_KINDS[item.type] ?? 'muted'),
+      element(
+        'div',
+        { class: 'srx-infraction-main' },
+        person,
+        element('p', { class: 'srx-infraction-reason', text: item.reason || 'No reason given' }),
+        element('p', { class: 'srx-muted srx-small' }, `${duration}By `, by, ' · ', when(item.time * 1000), INFRACTION_SOURCES[item.source])
+      ),
+      panel.data.me.permissions.manageInfractions && item.deletable
+        ? button('Delete', { small: true, kind: 'danger', iconName: 'trash', 'aria-label': `Delete the ${item.type} infraction`, onClick: () => deleteInfraction(panel, item, onDeleted) })
+        : null
+    );
+  }
 
   function infractionList(panel, data, reload) {
     const note = muted(
       data.infractionSource === 'datastore' ? "Read from your game's DataStore just now." : 'From the SRX records, which your game servers keep up to date.'
     );
     if (!data.infractions.length) return [card(muted('No infractions.')), note];
-    const canDelete = panel.data.me.permissions.manageInfractions;
-    const items = data.infractions.map((item) => {
-      const by = item.staffName ? `@${item.staffName}` : item.staffId ? `#${item.staffId}` : 'SRX (automatic)';
-      const duration = item.duration && item.duration !== 'Not Applicable' ? `${item.duration} · ` : '';
-      return element(
-        'li',
-        { class: 'srx-infraction' },
-        badge(item.type, TYPE_KINDS[item.type] ?? 'muted'),
+    return [element('ul', { class: 'srx-list' }, data.infractions.map((item) => infractionItem(panel, item, reload))), note];
+  }
+
+  // Games' own commands can make other types
+  const INFRACTION_TYPES = [
+    { id: 'Warn', label: 'Warnings' },
+    { id: 'Kick', label: 'Kicks' },
+    { id: 'Ban', label: 'Bans' },
+    { id: 'Unban', label: 'Unbans' },
+    { id: 'Other', label: 'Other' },
+  ];
+
+  // Everyone's infractions, newest first
+  function renderInfractions({ panel, content, scope }) {
+    const { permissions } = panel.data.me;
+    // Kept while the panel is open, so they're still there after looking someone up
+    const filters = (panel.memory.infractions ??= { types: new Set(INFRACTION_TYPES.map((type) => type.id)), user: '' });
+    const list = element('ul', { class: 'srx-list' });
+    const status = element('div');
+    const more = button('Load more', { small: true, hidden: true, onClick: () => load(false) });
+    let cursor = null;
+    let generation = 0;
+
+    const search = textField('user', 'Player or staff member', {
+      type: 'search',
+      value: filters.user,
+      placeholder: 'Username or user ID',
+      extra: { pattern: '[A-Za-z0-9_]{3,20}|[0-9]{1,20}', title: 'A Roblox username or user ID', spellcheck: 'false' },
+    });
+    const find = element('form', { class: 'srx-log-filter-row srx-log-search', role: 'search' }, search.node, button('Find', { iconName: 'search', type: 'submit' }));
+
+    // Shows what someone got and gave (or everyone's again, for "")
+    function showOnly(user) {
+      search.input.value = user;
+      if (user === filters.user) return;
+      filters.user = user;
+      load(true);
+    }
+    find.addEventListener('submit', (event) => {
+      event.preventDefault();
+      showOnly(search.value());
+    });
+    // Emptying the box is enough to see everyone's again
+    search.input.addEventListener('input', () => {
+      if (!search.value()) showOnly('');
+    });
+
+    function itemNode(item) {
+      const { userId, username } = item.user;
+      const node = infractionItem(
+        panel,
+        item,
+        () => {
+          // Its button is gone with it
+          const beside = node.nextElementSibling ?? node.previousElementSibling;
+          node.remove();
+          (beside?.querySelector('.srx-button-danger') ?? beside?.querySelector('a') ?? search.input).focus();
+          if (!list.children.length) load(true);
+        },
+        personChip(panel, item.user, 'infractions', () => {
+          // A username that's only digits would be taken for a user ID
+          showOnly(username && !/^\d+$/.test(username) ? username : String(userId));
+          search.input.focus();
+        })
+      );
+      return node;
+    }
+
+    async function load(reset) {
+      if (reset) {
+        generation += 1;
+        cursor = null;
+        more.hidden = true;
+        list.replaceChildren();
+        fill(status, loading('Loading infractions…'));
+      }
+      const mine = generation;
+      more.disabled = true;
+      const params = new URLSearchParams();
+      if (filters.types.size < INFRACTION_TYPES.length) params.set('type', [...filters.types].join(','));
+      if (filters.user) params.set('user', filters.user);
+      const filtered = params.has('type') || params.has('user');
+      if (cursor) params.set('before', cursor);
+      try {
+        const data = await api(`/experiences/${panel.universeId}/infractions?${params}`);
+        if (!scope.alive || mine !== generation) return;
+        list.append(...data.infractions.map(itemNode));
+        cursor = data.nextCursor;
+        more.hidden = !cursor;
+        fill(status, list.children.length ? null : card(muted(filtered ? 'No infractions match these filters.' : 'Nobody has any infractions yet.')));
+      } catch (err) {
+        if (!scope.alive || mine !== generation) return;
+        fill(status, alertBox(err.message, 'error'));
+      }
+      more.disabled = false;
+    }
+
+    fill(
+      content,
+      missingCommands(panel, 'infractions'),
+      permissions.warn
+        ? section(
+            'Warn a player',
+            actionForm(panel, 'warn', [targetField(), reasonField('Reason', 'They see it the next time they are in game.')], 'Send warning', { iconName: 'alert', onSent: () => load(true) })
+          )
+        : null,
+      section('Filters', element('div', { class: 'srx-card srx-log-filters' }, toggleGroup('Types', INFRACTION_TYPES, filters.types, () => load(true)), find)),
+      section(
+        'Infractions',
         element(
           'div',
-          { class: 'srx-infraction-main' },
-          element('p', { class: 'srx-infraction-reason', text: item.reason || 'No reason given' }),
-          element('p', { class: 'srx-muted srx-small' }, `${duration}By ${by} · `, when(item.time * 1000), INFRACTION_SOURCES[item.source])
+          { class: 'srx-section-tools' },
+          muted('Newest first, from the SRX records. Ones from before the web panel was connected only show up once their player has been looked up.'),
+          button('Refresh', { small: true, iconName: 'refresh', onClick: () => load(true) })
         ),
-        canDelete && item.deletable
-          ? button('Delete', { small: true, kind: 'danger', iconName: 'trash', 'aria-label': `Delete the ${item.type} infraction`, onClick: () => deleteInfraction(panel, item, reload) })
-          : null
-      );
-    });
-    return [element('ul', { class: 'srx-list' }, items), note];
+        permissions.manageInfractions ? element('p', { class: 'srx-muted srx-small', text: 'Only warnings can be deleted. Kicks, bans and unbans stay on record.' }) : null,
+        status,
+        list,
+        more
+      )
+    );
+    load(true);
   }
 
   async function loadUser(panel, query, box, scope) {
@@ -2088,7 +2256,7 @@
       navigate(experienceUrl(panel.universeId, 'users', { user: query.value() }));
     });
     const result = element('div', { class: 'srx-lookup' });
-    fill(content, section('Find a player', form), result);
+    fill(content, missingCommands(panel, 'users'), section('Find a player', form), result);
     if (next.user) loadUser(panel, next.user, result, scope);
     else fill(result, card(muted('Look up a player to see their ban and infractions, and to warn, kick or ban them.')));
   }
@@ -2100,7 +2268,7 @@
     ['ban', { tab: 'bans', text: 'Ban players from the Bans tab, or from their profile in User lookup.' }],
     ['unban', { tab: 'users', text: 'Unban players from their profile in User lookup, or from the Bans tab.' }],
     ['kick', { tab: 'users', text: 'Kick players from their profile in User lookup.' }],
-    ['warn', { tab: 'users', text: 'Warn players from their profile in User lookup.' }],
+    ['warn', { tab: 'infractions', text: 'Warn players from the Infractions tab, or from their profile in User lookup.' }],
     ['setrank', { tab: 'users', text: "Change a player's rank from their profile in User lookup." }],
     ['globalannounce', { tab: 'overview', text: 'Make announcements from the Overview tab.' }],
   ]);
@@ -2291,6 +2459,11 @@
   const LOG_SOURCES = { chat: 'Chat', panel: 'In-game panel', system: 'SRX', web: 'Web panel' };
   const LOG_ERRORS = { lease_expired: 'No game server ran it in time.' };
   const ISO_DATE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
+  // Why entries of these categories can stay when the others are deleted
+  const STAYING = {
+    moderation: "Moderation entries stay. They show what staff did, so only the experience's owner can delete those.",
+    incidents: "Spam reports stay. They're deleted on their own after 90 days.",
+  };
   const LIVE_EVERY = 15_000;
   const SEARCH_DELAY = 300;
 
@@ -2341,32 +2514,32 @@
     return log.kind === 'web-action' ? badge('Waiting for a game server', 'muted') : null;
   }
 
-  // Someone in an entry: their name shows only their entries, and the icon next to it looks them up
-  function logPerson(panel, user, filterBy) {
+  // Someone in a list: their name looks them up, and the icon next to it calls `showOnly`, to show only their `items`
+  function personChip(panel, user, items, showOnly) {
     const name = user.username ? `@${user.username}` : `#${user.userId}`;
-    const lookup = user.userId ? String(user.userId) : LOOKUP.test(user.username ?? '') ? user.username : null;
+    const only = `Show only ${name}'s ${items}`;
+    // For someone who isn't in the game, there may only be what was typed, which can be anything
+    const lookup = user.userId || (LOOKUP.test(user.username ?? '') && user.username);
     return element(
       'span',
       { class: 'srx-log-user' },
       avatar(user.avatarUrl, user.username, 'srx-avatar srx-avatar-tiny'),
-      user.userId
-        ? element('button', { type: 'button', class: 'srx-log-user-name', 'aria-label': `Show only ${name}'s entries`, title: `Show only ${name}'s entries`, onClick: () => filterBy(user) }, name)
-        : element('span', { class: 'srx-log-user-name', text: name }),
-      lookup
-        ? appLink(experienceUrl(panel.universeId, 'users', { user: lookup }), { class: 'srx-log-lookup', 'aria-label': `Look up ${name}`, title: `Look up ${name}` }, icon('search', 14))
-        : null
+      lookup ? userLink(panel, lookup, user.username, 'srx-log-user-name') : element('span', { class: 'srx-log-user-name', text: name }),
+      user.userId ? element('button', { type: 'button', class: 'srx-log-only', 'aria-label': only, title: only, onClick: showOnly }, icon('filter', 14)) : null
     );
   }
 
-  function logItem(panel, log, filterBy) {
+  // `onDelete` deletes the entry, for people who can
+  function logItem(panel, log, filterBy, onDelete = null) {
     const category = LOG_CATEGORIES.find((item) => item.id === log.category) ?? { label: log.category, kind: 'muted' };
     const level = log.category === 'system' ? LOG_LEVELS.find((item) => item.id === log.level) : null;
     const meta = logMeta(log);
     const times = numbers.format(log.count);
     const arrow = () => element('span', { class: 'srx-log-arrow' }, icon('arrow', 14), element('span', { class: 'srx-visually-hidden', text: 'to' }));
-    const target = log.target ? logPerson(panel, log.target, filterBy) : null;
+    const person = (user) => (user ? personChip(panel, user, 'entries', () => filterBy(user)) : null);
+    const target = person(log.target);
     const people = [
-      log.actor ? logPerson(panel, log.actor, filterBy) : null,
+      person(log.actor),
       // The arrow stays with who it points at when the line wraps
       log.actor && target ? element('span', { class: 'srx-log-to' }, arrow(), target) : target,
     ].filter(Boolean);
@@ -2381,7 +2554,8 @@
         meta ? element('span', { class: 'srx-log-meta', text: meta }) : null,
         logOutcome(log),
         log.imported ? badge('From a backup', 'muted') : null,
-        element('span', { class: 'srx-log-time' }, when(log.at))
+        element('span', { class: 'srx-log-time' }, when(log.at)),
+        onDelete ? element('button', { type: 'button', class: 'srx-log-delete', 'aria-label': 'Delete this entry', title: 'Delete this entry', onClick: () => onDelete(log) }, icon('trash', 14)) : null
       ),
       element(
         'p',
@@ -2447,6 +2621,8 @@
     let generation = 0;
     let refreshing = false;
     let retentionDays = 30;
+    // The categories of the entries they can delete
+    let deletable = [];
 
     const systemShown = () => filters.categories.has('system');
     const unfiltered = () =>
@@ -2462,7 +2638,7 @@
     }
 
     function entryNode(log) {
-      const node = logItem(panel, log, filterBy);
+      const node = logItem(panel, log, filterBy, deletable.includes(log.category) ? deleteEntry : null);
       shown.set(log.id, { node, drawn: JSON.stringify(log) });
       idOf.set(node, log.id);
       return node;
@@ -2509,6 +2685,7 @@
         const data = await api(`/experiences/${panel.universeId}/logs?${query(from ? { before: from } : {})}`);
         if (!scope.alive || mine !== generation) return;
         retentionDays = data.retentionDays ?? retentionDays;
+        deletable = data.deletable;
         note.textContent = `Newest first. ${retentionText()}`;
         if (reset) {
           shown.clear();
@@ -2538,6 +2715,7 @@
       try {
         const data = await api(`/experiences/${panel.universeId}/logs?${query()}`);
         if (!scope.alive || mine !== generation || !filters.live) return;
+        deletable = data.deletable;
         let next = list.firstElementChild;
         for (const log of data.logs) {
           const item = shown.get(log.id);
@@ -2571,6 +2749,93 @@
       }
     }
 
+    async function deleteEntry(log) {
+      const deleted = await openDialog({
+        title: 'Delete this log entry?',
+        intro: log.message.length > 300 ? `${log.message.slice(0, 300)}…` : log.message,
+        body: muted("This can't be undone. The logs will say that you deleted an entry."),
+        submitLabel: 'Delete',
+        submitKind: 'danger',
+        onSubmit: () => api(`/experiences/${panel.universeId}/logs/${encodeURIComponent(log.id)}`, { method: 'DELETE' }),
+      });
+      if (!deleted || !scope.alive) return;
+      toast('Log entry deleted.');
+      const node = shown.get(log.id)?.node;
+      if (!node) return;
+      // Its button is gone with it
+      const beside = node.nextElementSibling ?? node.previousElementSibling;
+      node.remove();
+      shown.delete(log.id);
+      (beside?.querySelector('.srx-log-delete') ?? search.input).focus();
+      if (!list.children.length) fill(status, emptyState());
+    }
+
+    // Deletes every entry the filters show, not only the ones on the page
+    async function deleteShown() {
+      if (counting) return;
+      const path = `/experiences/${panel.universeId}/logs`;
+      const wanted = () => {
+        applySearch();
+        const params = query();
+        params.delete('limit');
+        return params;
+      };
+      let params;
+      let counted;
+      counting = true;
+      removeText.textContent = 'Counting…';
+      try {
+        // Again when the filters have changed by the time they're counted
+        do {
+          params = wanted();
+          counted = await api(`${path}/count?${params}`);
+          if (!scope.alive) return;
+        } while (String(params) !== String(wanted()));
+      } catch (err) {
+        toast(err.message, 'error');
+        return;
+      } finally {
+        counting = false;
+        removeText.textContent = 'Delete';
+      }
+      const stays = [...filters.categories].filter((category) => !counted.categories.includes(category)).map((category) => STAYING[category]).filter(Boolean);
+      if (!counted.count) {
+        toast(['There is nothing to delete with these filters.', ...stays].join(' '), 'warning');
+        return;
+      }
+
+      const entries = plural(counted.count, 'log entry', 'log entries');
+      const progress = element('p', { class: 'srx-muted', role: 'status' });
+      params.set('category', counted.categories.join(','));
+      params.set('until', counted.until);
+      let total = 0;
+      let tried = false;
+      await openDialog({
+        title: `Delete ${entries}?`,
+        intro: unfiltered() ? 'These are all of the logs, not only the entries on this page.' : 'These are all the entries your filters show, not only the ones on this page.',
+        body: [
+          ...stays.map(muted),
+          muted(`This can't be undone${owner ? ', so export them first if you might need them' : ''}. The logs will say that you deleted them.`),
+          progress,
+        ],
+        submitLabel: `Delete ${entries}`,
+        submitKind: 'danger',
+        // The website deletes for a few seconds at a time
+        onSubmit: async () => {
+          tried = true;
+          for (;;) {
+            const result = await api(`${path}?${params}`, { method: 'DELETE' });
+            total += result.deleted;
+            if (result.done) return true;
+            progress.textContent = `Deleted ${numbers.format(total)} of ${numbers.format(counted.count)}…`;
+          }
+        },
+      });
+      if (total) toast(`${plural(total, 'log entry', 'log entries')} deleted.`);
+      // Some can be gone when it went wrong, too
+      if (tried && scope.alive) load(true);
+    }
+
     // Shows only the entries of `user` (or everyone's again, for null)
     function filterBy(user) {
       filters.user = user && { userId: user.userId, username: user.username, avatarUrl: user.avatarUrl };
@@ -2597,13 +2862,16 @@
       extra: { maxlength: 100, spellcheck: 'false' },
     });
     let typing = null;
+    // Searches for what's been typed so far, without waiting for more
+    function applySearch() {
+      clearTimeout(typing);
+      if (!scope.alive || search.value() === filters.q) return;
+      filters.q = search.value();
+      load(true);
+    }
     search.input.addEventListener('input', () => {
       clearTimeout(typing);
-      typing = setTimeout(() => {
-        if (!scope.alive || search.value() === filters.q) return;
-        filters.q = search.value();
-        load(true);
-      }, SEARCH_DELAY);
+      typing = setTimeout(applySearch, SEARCH_DELAY);
     });
     scope.onDispose(() => clearTimeout(typing));
 
@@ -2665,6 +2933,9 @@
 
     const note = muted('Newest first.');
     const clear = button('Clear filters', { small: true, iconName: 'close', hidden: true, onClick: clearFilters });
+    let counting = false;
+    const removeText = element('span', { text: 'Delete' });
+    const remove = button(removeText, { small: true, iconName: 'trash', title: 'Deletes every entry these filters show', onClick: deleteShown });
     more.addEventListener('click', () => load(false));
     drawFilters();
     fill(
@@ -2682,9 +2953,13 @@
             clear,
             live,
             button('Refresh', { small: true, iconName: 'refresh', onClick: () => load(true) }),
-            owner ? downloadButton('Export', exportPath, { small: true, title: 'Downloads every entry these filters show, as a spreadsheet' }) : null
+            owner ? downloadButton('Export', exportPath, { small: true, title: 'Downloads every entry these filters show, as a spreadsheet' }) : null,
+            panel.data.me.permissions.deleteLogs ? remove : null
           )
         ),
+        owner
+          ? element('p', { class: 'srx-muted srx-small', text: `Exports have players' names and messages in them, and you're responsible for them once they're downloaded. ${EXPORT_LIABILITY}` })
+          : null,
         status,
         list,
         more
@@ -3457,6 +3732,20 @@
     );
   }
 
+  // Shown wherever data can be exported
+  const EXPORT_LIABILITY = 'SR Studios is not liable for any data leaks caused by exporting data.';
+
+  const exportNotice = () =>
+    callout(
+      'warning',
+      'alert',
+      "You're responsible for the data you export",
+      element('p', {
+        text: "Backups and spreadsheets have players' names, chat messages and private notes in them. Once a file is downloaded, the web panel can't protect it any more, so keep it safe and only share it with people who are allowed to see what's in it.",
+      }),
+      element('p', {}, element('strong', { text: EXPORT_LIABILITY }))
+    );
+
   function backupCard(panel) {
     const fields = BACKUP_PARTS.map(({ id, label }) => checkField(id, label, { checked: true }));
     const save = downloadButton(
@@ -3471,7 +3760,6 @@
     }
     return card(
       muted('One file to keep, which can be imported again. Infractions from before the web panel was connected are only in it for players who were looked up.'),
-      alertBox('It has names, chat messages and private notes in it. Keep it safe, and only share it with people who are allowed to see them.', 'warning'),
       element('div', { class: 'srx-backup-parts' }, fields.map((field) => field.node)),
       element('div', { class: 'srx-actions' }, save)
     );
@@ -3536,6 +3824,7 @@
     fill(
       content,
       section('What the web panel has', stored),
+      exportNotice(),
       section('Backup', backupCard(panel)),
       section('Spreadsheets', spreadsheetCard(panel)),
       section('Import a backup', importCard(panel, load))
@@ -3698,12 +3987,62 @@
     );
   }
 
+  // Who can delete logs and infractions on the web panel, besides the experience's owner
+  function deletionCard(panel) {
+    const { configured, ranks, webPermissions } = panel.data.experience;
+    if (!configured) return card(muted('Only you can delete logs and infractions. Once your game has connected, you can let staff do it too.'));
+    const { deleteLogs, manageInfractions, gameRank } = webPermissions;
+    const allowed = ranks.filter((rank) => rank.canUsePanel).sort((a, b) => b.id - a.id);
+    const andHigher = (rank) => (rank === allowed[0] ? rank.name : `${rank.name} and higher`);
+    const lowestInGame = gameRank === null ? null : allowed.findLast((rank) => rank.id >= gameRank);
+    const inGame = !lowestInGame ? 'only you' : lowestInGame === allowed.at(-1) ? 'everyone who can use the web panel' : andHigher(lowestInGame);
+
+    // The first option is what it is until something else is picked: `[value, text]`
+    function rankField(id, label, [unset, first], current, options = []) {
+      const values = [...options, ...allowed.map((rank) => [rank.id, andHigher(rank)])];
+      // A rank that's gone from the game since
+      if (typeof current === 'number' && !values.some(([value]) => value === current)) values.push([current, `Rank ${current} and higher`]);
+      const field = selectField(id, label, first, values);
+      field.input.value = values.some(([value]) => value === current) ? String(current) : '';
+      const value = () => (/^-?\d+$/.test(field.input.value) ? Number(field.input.value) : field.input.value || unset);
+      return { ...field, value };
+    }
+    const logsField = rankField('srx-delete-logs', 'Who can delete logs', ['owner', 'Only you'], deleteLogs);
+    const infractionsField = rankField('srx-delete-infractions', 'Who can delete infractions', ['game', `Same as in-game (${inGame})`], manageInfractions, [['owner', 'Only you']]);
+
+    const save = button('Save', { kind: 'primary', iconName: 'check', type: 'submit' });
+    const form = element(
+      'form',
+      { class: 'srx-form' },
+      logsField.node,
+      muted("One entry at a time, or everything their filters show. Staff can't delete Moderation entries, as those show what your staff did, and every deletion is logged as one."),
+      infractionsField.node,
+      muted('Only warnings can be deleted, as kicks, bans and unbans stay on record. In-game, ManageInfractionRank in SRXAdminSettings decides who can.'),
+      element('div', { class: 'srx-form-actions' }, save)
+    );
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      save.disabled = true;
+      try {
+        const body = { deleteLogs: logsField.value(), manageInfractions: infractionsField.value() };
+        await api(`/experiences/${panel.universeId}/permissions`, { method: 'PUT', body });
+        toast('Saved.');
+        panel.refresh();
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+      save.disabled = false;
+    });
+    return card(muted('You can always delete both, as the experience’s owner.'), form);
+  }
+
   function renderSettings({ panel, content }) {
     const draw = () =>
       fill(
         content,
         section('Connection', connectionCard(panel)),
         section('Who can use the web panel', accessRanksCard(panel)),
+        section('Who can delete logs and infractions', deletionCard(panel)),
         section('Roblox Open Cloud (optional)', openCloudCard(panel, draw)),
         section('Theme', themeCard(panel)),
         section('Disconnect', disconnectCard(panel))

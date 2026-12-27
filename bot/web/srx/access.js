@@ -382,7 +382,16 @@ async function resolveAccess(experience, user) {
   return { rank, staff };
 }
 
-const PERMISSION_COMMANDS = { ban: 'ban', unban: 'unban', kick: 'kick', warn: 'warn', announce: 'globalannounce', setRank: 'setrank' };
+// The commands whose ranks decide which staff can do what on the panel
+const PERMISSION_COMMANDS = { ban: 'Ban', unban: 'Unban', kick: 'Kick', warn: 'Warn', announce: 'GlobalAnnounce', setRank: 'SetRank' };
+
+// The ones of them the game doesn't have (or has turned off). Only the experience's owner can do what those are for.
+function missingCommands(experience) {
+  const commands = experience.config?.commands;
+  if (!Array.isArray(commands)) return [];
+  const names = new Set(commands.map((command) => command.name.toLowerCase()));
+  return Object.values(PERMISSION_COMMANDS).filter((name) => !names.has(name.toLowerCase()));
+}
 
 // What someone with `rank` can do on the panel. `commands` are the names of the cross-server commands they can run.
 function getPermissions(experience, rank) {
@@ -394,11 +403,14 @@ function getPermissions(experience, rank) {
     if (!rank || !command) return false;
     return command.lockToRank ? rank.id === command.level : rank.id >= command.level;
   };
-  const manageRank = experience.config?.manageInfractionRank;
+  // For what has a lowest rank of its own. "owner" isn't one, so it leaves nobody else.
+  const isAtLeast = (lowest) => owner || (Boolean(rank) && Number.isInteger(lowest) && rank.id >= lowest);
+  const { deleteLogs, manageInfractions } = experience.webPermissions ?? {};
   const permissions = Object.fromEntries(Object.entries(PERMISSION_COMMANDS).map(([key, name]) => [key, canRun(name)]));
   return {
     ...permissions,
-    manageInfractions: owner || (Boolean(rank) && Number.isInteger(manageRank) && rank.id >= manageRank),
+    manageInfractions: isAtLeast(manageInfractions ?? experience.config?.manageInfractionRank),
+    deleteLogs: isAtLeast(deleteLogs),
     manageConnection: owner,
     commands: commands.filter((command) => command.crossServer && canRun(command.name)).map((command) => command.name),
   };
@@ -512,6 +524,7 @@ module.exports = {
   currentCreator,
   resolveAccess,
   getPermissions,
+  missingCommands,
   targetProblem,
   findPanelExperiences,
   findConnectableExperiences,

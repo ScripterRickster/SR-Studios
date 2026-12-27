@@ -1143,7 +1143,8 @@ textarea.srx-input {
 
 .srx .srx-toggle:focus-visible,
 .srx .srx-log-user-filter :focus-visible,
-.srx .srx-log-lookup:focus-visible {
+.srx .srx-log-only:focus-visible,
+.srx .srx-log-delete:focus-visible {
   border-radius: 999px;
 }
 
@@ -1332,28 +1333,43 @@ textarea.srx-input {
   white-space: nowrap;
 }
 
-button.srx-log-user-name {
+a.srx-log-user-name {
   color: var(--accent);
-  cursor: pointer;
+  text-decoration: none;
 }
 
-button.srx-log-user-name:hover {
+a.srx-log-user-name:hover {
   text-decoration: underline;
 }
 
-.srx-log-lookup {
+.srx-log-only,
+.srx-log-delete {
   display: grid;
   flex-shrink: 0;
   place-items: center;
   width: 1.75rem;
   height: 1.75rem;
+  padding: 0;
+  border: 0;
   border-radius: 50%;
+  background: none;
   color: var(--muted);
+  cursor: pointer;
 }
 
-.srx-log-lookup:hover {
+.srx-log-only:hover {
   background: var(--surface-hover);
   color: var(--text);
+}
+
+/* In the corner of an entry, without making its first line taller */
+.srx-log-delete {
+  margin: -0.25rem -0.4rem -0.25rem -0.2rem;
+}
+
+.srx-log-delete:hover {
+  background: color-mix(in srgb, var(--danger) 16%, transparent);
+  color: var(--danger);
 }
 
 .srx-log-arrow {

@@ -9,6 +9,7 @@ const { fromOtherSite, getSession } = require('../auth');
 const access = require('./access');
 const records = require('./records');
 const logs = require('./logs');
+const infractions = require('./infractions');
 const openCloud = require('./openCloud');
 const webAccess = require('./webAccess');
 const insights = require('./insights');
@@ -34,6 +35,7 @@ const {
   cleanText,
   isUsername,
   isInfractionId,
+  isLogId,
   isJobId,
   escapeRegExp,
 } = require('./validate');
@@ -64,7 +66,7 @@ const NO_OPEN_CLOUD = { bans: false, datastores: false, messaging: false };
 // What's loaded of an experience for every request about it. Its servers and what its commands take can be a lot, so only
 // what shows them loads them.
 const EXPERIENCE_FIELDS = [
-  ...['universeId', 'name', 'rootPlaceId', 'creator', 'connectedBy', 'connectedAt', 'keyPrefix', 'version', 'lastHeartbeatAt', 'configUpdatedAt', 'openCloud'],
+  ...['universeId', 'name', 'rootPlaceId', 'creator', 'connectedBy', 'connectedAt', 'keyPrefix', 'version', 'lastHeartbeatAt', 'configUpdatedAt', 'openCloud', 'webPermissions'],
   ...['actions', 'ranks', 'rankBinds', 'saveRanks', 'manageInfractionRank', 'defaultTheme', 'datastoreName', 'excludeAltsInBans'].map((field) => `config.${field}`),
   ...['name', 'level', 'lockToRank', 'crossServer'].map((field) => `config.commands.${field}`),
 ].join(' ');
@@ -225,6 +227,14 @@ const crossServerCommandsJson = (experience) =>
       params: Array.isArray(command.params) ? command.params : [],
     }));
 
+// Who can delete things besides the owner, each as the ID of the lowest rank that can, "owner" for nobody else, or "game"
+// for infractions that go by the game's own ManageInfractionRank (`gameRank`)
+const webPermissionsJson = (experience) => ({
+  deleteLogs: experience.webPermissions?.deleteLogs ?? 'owner',
+  manageInfractions: experience.webPermissions?.manageInfractions ?? 'game',
+  gameRank: experience.config?.manageInfractionRank ?? null,
+});
+
 // Ban details in the shape the panel shows them
 function banJson({ userId = null, startTime, durationSeconds, displayReason, privateReason, staff = null, excludeAltAccounts = null }) {
   const start = startTime ? new Date(startTime) : null;
@@ -347,6 +357,19 @@ async function banStatus(experience, userId) {
   return { ban: active ? mirrorBan(latest) : null, banSource: 'srx' };
 }
 
+// An infraction as the panel gets it. `users` has the names of the staff in them.
+const infractionJson = (item, users) => ({
+  id: item.infractionId,
+  type: item.type,
+  reason: item.reason ?? '',
+  duration: item.duration ?? '',
+  staffId: item.staffId ?? null,
+  staffName: users.get(item.staffId)?.username ?? null,
+  time: item.time,
+  deletable: Boolean(item.deletable),
+  source: item.source ?? 'game',
+});
+
 // A player's infractions. With an Open Cloud key that can read data stores, they're read from the game's DataStore
 // first and saved with the others.
 async function infractionsFor(experience, userId) {
@@ -365,23 +388,13 @@ async function infractionsFor(experience, userId) {
       warning = "The game's DataStore couldn't be read, so these infractions come from the SRX records.";
     }
   }
-  const infractions = await SrxInfraction.find({ universeId: experience.universeId, targetId: userId, deletedAt: null })
+  const rows = await SrxInfraction.find({ universeId: experience.universeId, targetId: userId, deletedAt: null })
     .sort({ time: -1 })
     .limit(MAX_INFRACTIONS)
     .lean();
-  const staff = await orEmpty(access.getUsers(infractions.map((item) => item.staffId).filter(Boolean)));
+  const staff = await orEmpty(access.getUsers(rows.map((item) => item.staffId).filter(Boolean)));
   return {
-    infractions: infractions.map((item) => ({
-      id: item.infractionId,
-      type: item.type,
-      reason: item.reason ?? '',
-      duration: item.duration ?? '',
-      staffId: item.staffId ?? null,
-      staffName: staff.get(item.staffId)?.username ?? null,
-      time: item.time,
-      deletable: Boolean(item.deletable),
-      source: item.source ?? 'game',
-    })),
+    infractions: rows.map((item) => infractionJson(item, staff)),
     infractionSource,
     warning,
   };
@@ -570,18 +583,20 @@ async function insightsJson({ universeId, creator }, data, permissions) {
   };
 }
 
-// The filters of an experience's Logs page: ?category=&level=&q=&userId=&jobId=&before=&limit=. Categories the viewer
-// can't see (`visible` are the ones they can) are left out without a word.
+// A list sent as ?<name>=<some of `allowed`, separated by commas>, or null when there's none
+function listParam(query, name, allowed) {
+  const value = query[name];
+  if (value === undefined || value === '') return null;
+  const items = typeof value === 'string' && value.length <= 200 ? value.split(',').map((item) => item.trim()) : [''];
+  if (!items.every((item) => allowed.includes(item))) throw badRequest(`${name} must be a list of: ${allowed.join(', ')}.`);
+  return [...new Set(items)];
+}
+
+// The filters of an experience's Logs page: ?category=&level=&q=&userId=&jobId=&before=&limit=. Categories that aren't in
+// `visible` (the ones the viewer can see, or can delete) are left out without a word.
 function logFilters(query, visible) {
-  const listParam = (name, allowed) => {
-    const value = query[name];
-    if (value === undefined || value === '') return null;
-    const items = typeof value === 'string' && value.length <= 200 ? value.split(',').map((item) => item.trim()) : [''];
-    if (!items.every((item) => allowed.includes(item))) throw badRequest(`${name} must be a list of: ${allowed.join(', ')}.`);
-    return [...new Set(items)];
-  };
-  const categories = (listParam('category', [...logs.CATEGORIES, logs.INCIDENTS]) ?? visible).filter((category) => visible.includes(category));
-  const levels = listParam('level', logs.LEVELS);
+  const categories = (listParam(query, 'category', [...logs.CATEGORIES, logs.INCIDENTS]) ?? visible).filter((category) => visible.includes(category));
+  const levels = listParam(query, 'level', logs.LEVELS);
   const given = (name) => query[name] !== undefined && query[name] !== '';
   const userId = given('userId') ? parseId(query.userId) : null;
   if (given('userId') && !userId) throw badRequest('userId must be a Roblox user ID.');
@@ -633,17 +648,17 @@ function createPanelRouter(limiters, { unconnected, connections } = {}) {
     }
   }
 
-  // The same for what can keep the database with the history busy for a while. The time it takes counts for the person who
-  // asked for it, once isOverTime let them.
-  const timed = (gate, { user, experience }, work) =>
-    through(gate, experience.universeId, async () => {
-      const started = Date.now();
-      try {
-        return await work();
-      } finally {
-        limiters.webHeavy.charge(String(user.userId), (Date.now() - started) / 1000);
-      }
-    });
+  // Does what can keep the database with the history busy for a while. The time it takes counts for the person who asked for
+  // it, once isOverTime let them.
+  async function charged({ user }, work) {
+    const started = Date.now();
+    try {
+      return await work();
+    } finally {
+      limiters.webHeavy.charge(String(user.userId), (Date.now() - started) / 1000);
+    }
+  }
+  const timed = (gate, locals, work) => through(gate, locals.experience.universeId, () => charged(locals, work));
   const isOverTime = (req, res) => isRateLimited(req, res, limiters.webHeavy, String(res.locals.user.userId), webIncident(res.locals), { cost: 0 });
 
   const who = (req) => getSrxSession(req)?.robloxId ?? hashIp(req.ip);
@@ -941,6 +956,9 @@ function createPanelRouter(limiters, { unconnected, connections } = {}) {
           saveRanks: Boolean(experience.config?.saveRanks),
           ranks: ranksJson(experience),
           crossServerCommands: crossServerCommandsJson(found),
+          // Commands the panel goes by that the game doesn't have
+          missingCommands: access.missingCommands(experience),
+          webPermissions: permissions.manageConnection ? webPermissionsJson(experience) : null,
         },
         me: {
           role: rank.owner ? 'owner' : 'staff',
@@ -1162,6 +1180,36 @@ function createPanelRouter(limiters, { unconnected, connections } = {}) {
     });
   });
 
+  // Every infraction, newest first: ?type=<infractions.TYPES, separated by commas>&user=<a username or user ID, for what
+  // they got and gave>&before=&limit=
+  router.get('/experiences/:universeId/infractions', experienceRoute, async (req, res) => {
+    const { user, experience: { universeId } } = res.locals;
+    const { query } = req;
+    const types = listParam(query, 'type', infractions.TYPES) ?? infractions.TYPES;
+    const before = query.before ? infractions.parseCursor(query.before) : null;
+    if (query.before && !before) throw badRequest('Invalid cursor.');
+    const limit = query.limit === undefined ? 50 : parseInteger(query.limit, 1, 100);
+    if (limit === null) throw badRequest('limit must be a whole number from 1 to 100.');
+    const person = query.user ? await findUser(query.user) : null;
+    const read = () => infractions.findInfractions(universeId, { types, userId: person?.userId, before, limit });
+    // Looking for some of them can mean going through all of them, and so can finding the ones that weren't deleted
+    const searches = Boolean(person) || types.length < infractions.TYPES.length;
+    if (isOverTime(req, res)) return;
+    const page = await (searches ? timed(searching, res.locals, read) : through(readingLogs, user.userId, () => charged(res.locals, read)));
+    const targets = page.infractions.map((item) => item.targetId);
+    const [users, avatars] = await Promise.all([
+      orEmpty(access.getUsers([...targets, ...page.infractions.map((item) => item.staffId)].filter(Boolean))),
+      orEmpty(access.getAvatars(targets)),
+    ]);
+    res.json({
+      infractions: page.infractions.map((item) => ({
+        ...infractionJson(item, users),
+        user: { userId: item.targetId, username: users.get(item.targetId)?.username ?? null, avatarUrl: avatars.get(item.targetId) ?? null },
+      })),
+      nextCursor: page.nextCursor,
+    });
+  });
+
   router.delete('/experiences/:universeId/infractions/:infractionId', experienceRoute, async (req, res) => {
     res.json({ ok: true, action: records.webAction(await deleteInfraction(res.locals, req.params.infractionId)) });
   });
@@ -1183,8 +1231,48 @@ function createPanelRouter(limiters, { unconnected, connections } = {}) {
       logs: page.logs.map((log) => ({ ...log, actor: withAvatar(log.actor), target: withAvatar(log.target) })),
       nextCursor: page.nextCursor,
       categories: visible,
+      deletable: permissions.deleteLogs ? logs.deletableCategories(permissions.manageConnection) : [],
       retentionDays: logs.RETENTION_DAYS,
     });
+  });
+
+  // Deleting logs, with the filters of the Logs page. The ones the person can't delete are left out.
+  const requireLogDeletion = requirePermission('deleteLogs', "Your rank can't delete logs in this experience.");
+  const deletionFilters = (req, { permissions }) => logFilters(req.query, logs.deletableCategories(permissions.manageConnection));
+
+  // How many entries would be deleted, of which categories, and the `until` to delete those with
+  router.get('/experiences/:universeId/logs/count', experienceRoute, requireLogDeletion, async (req, res) => {
+    const { user, experience: { universeId } } = res.locals;
+    const filters = deletionFilters(req, res.locals);
+    if (isOverTime(req, res)) return;
+    const until = new Date();
+    const count = await timed(searching, res.locals, () => logs.countLogs(universeId, user, filters, until));
+    res.json({ count, until: until.toISOString(), categories: filters.categories });
+  });
+
+  // Deletes the ones from up to ?until=<ISO date>. There can be more than fit in one request: then `done` is false, and the
+  // browser asks again.
+  router.delete('/experiences/:universeId/logs', experienceRoute, requireLogDeletion, async (req, res) => {
+    const { user, experience: { universeId } } = res.locals;
+    const filters = deletionFilters(req, res.locals);
+    const until = dateParam(req.query, 'until');
+    if (!until) throw badRequest('until is missing.');
+    if (isOverTime(req, res)) return;
+    const { deleted, imported, done } = await timed(searching, res.locals, () => logs.deleteLogs(universeId, user, filters, until));
+    records.countStored('importedLogs', universeId, -imported);
+    if (deleted) console.log(`SRX Web Panel: ${user.username} deleted ${deleted} log entries of experience ${universeId}`);
+    res.json({ ok: true, deleted, done });
+  });
+
+  router.delete('/experiences/:universeId/logs/:logId', experienceRoute, requireLogDeletion, async (req, res) => {
+    const { user, permissions, experience: { universeId } } = res.locals;
+    const { logId } = req.params;
+    if (isOverTime(req, res)) return;
+    const categories = logs.deletableCategories(permissions.manageConnection);
+    const result = isLogId(logId) ? await timed(searching, res.locals, () => logs.deleteLog(universeId, user, logId, categories)) : null;
+    if (!result) throw new RequestError(404, 'not_found', "That entry has already been deleted, or you can't delete it.");
+    records.countStored('importedLogs', universeId, -result.imported);
+    res.json({ ok: true });
   });
 
   // How the experience is doing: ?range=7d|30d|90d|12m&tz=<time zone>. What each staff member did is only for people who
@@ -1244,7 +1332,22 @@ function createPanelRouter(limiters, { unconnected, connections } = {}) {
   // Deletes the log entries that were imported from backups
   router.delete('/experiences/:universeId/import/logs', experienceRoute, requireOwner, async (req, res) => {
     if (isOverTime(req, res)) return;
-    res.json({ ok: true, removed: await timed(searching, res.locals, () => transfer.removeImportedLogs(res.locals.experience.universeId)) });
+    res.json({ ok: true, removed: await timed(searching, res.locals, () => transfer.removeImportedLogs(res.locals.experience.universeId, res.locals.user)) });
+  });
+
+  // Sets who can delete things besides the owner: { deleteLogs, manageInfractions }, as in webPermissionsJson
+  router.put('/experiences/:universeId/permissions', experienceRoute, requireOwner, async (req, res) => {
+    const { experience, user } = res.locals;
+    const { deleteLogs, manageInfractions } = isObject(req.body) ? req.body : {};
+    const current = webPermissionsJson(experience);
+    const ranks = ranksJson(experience).filter((rank) => rank.canUsePanel).map((rank) => rank.id);
+    // A rank that's gone from the game since can stay picked
+    const valid = ['owner', ...ranks, current.deleteLogs].includes(deleteLogs) && ['owner', 'game', ...ranks, current.manageInfractions].includes(manageInfractions);
+    if (!valid) throw badRequest('Choose ranks that can use the web panel.');
+    const webPermissions = { deleteLogs, ...(manageInfractions === 'game' ? {} : { manageInfractions }) };
+    await SrxExperience.updateOne({ _id: experience._id }, { $set: { webPermissions } });
+    console.log(`SRX Web Panel: ${user.username} changed who can delete logs (${deleteLogs}) and infractions (${manageInfractions}) in experience ${experience.universeId}`);
+    res.json(webPermissionsJson({ ...experience, webPermissions }));
   });
 
   // Replaces the connection key. Game servers using the old one can't connect any more.

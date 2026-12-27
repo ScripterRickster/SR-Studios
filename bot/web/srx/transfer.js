@@ -365,8 +365,10 @@ async function describeData(universeId) {
   };
 }
 
-// Deletes the log entries that were imported from backups. Returns how many there were.
-async function removeImportedLogs(universeId) {
+// Deletes the log entries that were imported from backups, and logs that `user` did. Returns how many there were.
+async function removeImportedLogs(universeId, user) {
+  const imported = await SrxImportedLog.countDocuments({ universeId });
+  if (imported) await logs.logDeletion(universeId, user, { imported });
   const { deletedCount } = await SrxImportedLog.deleteMany({ universeId });
   records.countStored('importedLogs', universeId, -deletedCount);
   return deletedCount;

@@ -20,6 +20,12 @@ const LEVELS = ['info', 'warning', 'error'];
 const RETENTION_DAYS = 30;
 // How long the database can take to find a page of them, in ms
 const MAX_QUERY_TIME = 20 * 1000;
+// Entries deleted at once, and how long one request goes on deleting, in ms
+const DELETE_BATCH = 1000;
+const DELETE_TIME = 10 * 1000;
+// What someone deletes within this time is logged as one entry, with how many of each category (by these names)
+const DELETION_WINDOW = 10 * MINUTE;
+const DELETION_DETAILS = { helptickets: 'helpTickets' };
 // How long each argument of an entry can be, and the arguments and details of one altogether. Actions taken on the web
 // panel have longer arguments than games send, so ones from backups can too.
 const MAX_ARG = { game: 300, backup: 1000 };
@@ -46,6 +52,10 @@ const withoutEmpty = (fields) => Object.fromEntries(Object.entries(fields).filte
 // The categories someone sees on the Logs page: all of them for the experience's owner, otherwise all but SRX's own
 // messages and the spam incidents
 const categoriesFor = (owner) => (owner ? [...CATEGORIES, INCIDENTS] : CATEGORIES.filter((category) => !OWNER_CATEGORIES.includes(category)));
+
+// The ones of them that can be deleted there. Spam reports can't, as they're this website's own records too. Moderation
+// entries show what staff did, deleting entries included, so only the experience's owner can delete those.
+const deletableCategories = (owner) => (owner ? CATEGORIES : categoriesFor(false).filter((category) => category !== 'moderation'));
 
 // ---------- entries from game servers ----------
 
@@ -361,6 +371,17 @@ function categoryFilter(categories, levels) {
   return others.length ? { $or: [{ category: { $in: others } }, system] } : system;
 }
 
+// Entries of `categories` that match the other filters of the Logs page (see findLogs)
+function entryFilter(universeId, categories, { levels = null, search = '', userId = null, jobId = null }) {
+  const and = [categoryFilter(categories, levels)];
+  if (search) {
+    const pattern = { $regex: escapeRegExp(search), $options: 'i' };
+    and.push({ $or: ['message', 'actor.username', 'target.username', 'command'].map((field) => ({ [field]: pattern })) });
+  }
+  if (userId) and.push({ $or: [{ 'actor.userId': userId }, { 'target.userId': userId }] });
+  return { universeId, ...(jobId ? { jobId } : {}), $and: and };
+}
+
 // Newest first, then by _id, the same order for entries and incidents
 const newestFirst = (a, b) => b.at - a.at || (String(a._id) < String(b._id) ? 1 : String(a._id) > String(b._id) ? -1 : 0);
 
@@ -369,20 +390,15 @@ const newestFirst = (a, b) => b.at - a.at || (String(a._id) < String(b._id) ? 1 
 // parsed cursor) on. Entries, imported ones and incidents are each read up to a page and merged by time, so the next page
 // carries on right after the last entry on this one. Returns { logs, nextCursor }.
 async function findLogs(universeId, { categories, levels = null, search = '', userId = null, jobId = null, before = null, limit }) {
-  const pattern = search ? { $regex: escapeRegExp(search), $options: 'i' } : null;
   const after = (field) => (before ? { [field]: { $lte: before.at }, $nor: [{ [field]: before.at, _id: { $gte: before.id } }] } : {});
-  const readEntries = (model, entryCategories) => {
-    const and = [categoryFilter(entryCategories, levels)];
-    if (pattern) and.push({ $or: ['message', 'actor.username', 'target.username', 'command'].map((field) => ({ [field]: pattern })) });
-    if (userId) and.push({ $or: [{ 'actor.userId': userId }, { 'target.userId': userId }] });
-    return model
-      .find({ universeId, ...(jobId ? { jobId } : {}), ...after('at'), $and: and })
+  const readEntries = (model, entryCategories) =>
+    model
+      .find({ ...entryFilter(universeId, entryCategories, { levels, search, userId, jobId }), ...after('at') })
       .sort({ at: -1, _id: -1 })
       .limit(limit + 1)
       .maxTimeMS(MAX_QUERY_TIME)
       .lean()
       .then((rows) => rows.map((row) => ({ at: row.at, _id: row._id, json: logJson(row) })));
-  };
 
   // Imported spam reports are kept with the rest of what was imported
   const reads = [readEntries(SrxImportedLog, categories)];
@@ -390,7 +406,10 @@ async function findLogs(universeId, { categories, levels = null, search = '', us
   if (logCategories.length) reads.push(readEntries(SrxLog, logCategories));
   if (categories.includes(INCIDENTS)) {
     const filter = { universeId, source: 'game-remote', ...after('lastAt') };
-    if (pattern) filter.$or = [{ robloxUsername: pattern }, { route: pattern }];
+    if (search) {
+      const pattern = { $regex: escapeRegExp(search), $options: 'i' };
+      filter.$or = [{ robloxUsername: pattern }, { route: pattern }];
+    }
     if (userId) filter.robloxId = String(userId);
     if (jobId) filter.jobId = jobId;
     reads.push(
@@ -408,6 +427,94 @@ async function findLogs(universeId, { categories, levels = null, search = '', us
   return { logs: page.map((entry) => entry.json), nextCursor: entries.length > limit ? cursorAfter(page[page.length - 1]) : null };
 }
 
+// ---------- deleting entries ----------
+
+// The ID of the entry with what `user` deleted in the last few minutes
+const deletionId = (user) => `web-deletion-${user.userId}-${Math.floor(Date.now() / DELETION_WINDOW)}`;
+
+// Logs that `user` deletes entries, with how many of each category (`amounts`), added to what they deleted in the last few
+// minutes (or in place of that, with `over`). This comes before deleting them, so nothing can go without a trace: when
+// that then fails, the log says more than what's gone. Only one deletion runs at a time for an experience.
+async function logDeletion(universeId, user, amounts, { over = false } = {}) {
+  const now = new Date();
+  const id = deletionId(user);
+  const logged = over ? null : await SrxLog.findOne({ universeId, id }, { details: 1, _id: 0 }).lean();
+  const details = { ...logged?.details };
+  for (const [category, amount] of Object.entries(amounts)) {
+    const name = DELETION_DETAILS[category] ?? category;
+    details[name] = (details[name] ?? 0) + amount;
+  }
+  const total = Object.values(details).reduce((sum, amount) => sum + amount, 0);
+  await SrxLog.collection.updateOne(
+    { universeId, id },
+    {
+      $set: { at: now, message: `${user.username} deleted ${total} log ${total === 1 ? 'entry' : 'entries'} on the web panel`, details },
+      $setOnInsert: {
+        category: 'moderation',
+        kind: 'web-action',
+        level: 'info',
+        count: 1,
+        actor: { userId: user.userId, username: user.username },
+        ok: true,
+        source: 'web',
+        receivedAt: now,
+      },
+    },
+    { upsert: true }
+  );
+}
+
+// What deleting goes by: the filters of the Logs page, with categories that can be deleted, for entries that happened up
+// to `until`. So entries that come in after someone was asked whether they're sure stay.
+const deletionFilter = (universeId, filters, until) => ({ ...entryFilter(universeId, filters.categories, filters), at: { $lte: until } });
+
+// How many entries deleteLogs would delete
+async function countLogs(universeId, user, filters, until) {
+  const filter = deletionFilter(universeId, filters, until);
+  const count = (model, more) => model.countDocuments({ ...filter, ...more }).maxTimeMS(MAX_QUERY_TIME);
+  const [sent, imported, records] = await Promise.all([count(SrxLog), count(SrxImportedLog), count(SrxLog, { id: deletionId(user) })]);
+  return sent + imported - records;
+}
+
+// Deletes entries for `user` (all but the one it's logged in), and logs that they did, until `time` ms have passed. Returns
+// how many were deleted (`imported` is how many of them came from backups), and whether that was all of them. There's
+// always at least one batch, so asking again gets somewhere.
+async function deleteLogs(universeId, user, filters, until, time = DELETE_TIME) {
+  const filter = deletionFilter(universeId, filters, until);
+  const deadline = Date.now() + time;
+  const result = { deleted: 0, imported: 0, done: false };
+  for (const model of [SrxLog, SrxImportedLog]) {
+    for (let more = true; more; ) {
+      const rows = await model.find({ ...filter, id: { $ne: deletionId(user) } }, { category: 1 }).limit(DELETE_BATCH).maxTimeMS(MAX_QUERY_TIME).lean();
+      if (rows.length) {
+        const amounts = {};
+        for (const { category } of rows) amounts[category] = (amounts[category] ?? 0) + 1;
+        await logDeletion(universeId, user, amounts);
+        await model.deleteMany({ _id: { $in: rows.map((row) => row._id) } });
+        result.deleted += rows.length;
+        if (model === SrxImportedLog) result.imported += rows.length;
+      }
+      more = rows.length === DELETE_BATCH;
+      if (more && Date.now() >= deadline) return result;
+    }
+  }
+  return { ...result, done: true };
+}
+
+// Deletes one entry of `categories` for `user`, and logs that they did. Returns the same as deleteLogs, or null when there's
+// no such entry.
+async function deleteLog(universeId, user, id, categories) {
+  const filter = { universeId, id, category: { $in: categories } };
+  const models = [SrxLog, SrxImportedLog];
+  const [sent, imported] = await Promise.all(models.map((model) => model.findOne(filter, { category: 1 }).lean()));
+  if (!sent && !imported) return null;
+  // The entry that this is logged in starts over instead of going
+  const over = id === deletionId(user);
+  await logDeletion(universeId, user, { [(sent ?? imported).category]: 1 }, { over });
+  if (!over) await Promise.all(models.map((model) => model.deleteOne(filter)));
+  return { deleted: 1, imported: imported ? 1 : 0, done: true };
+}
+
 module.exports = {
   MAX_STORED,
   CATEGORIES,
@@ -415,6 +522,7 @@ module.exports = {
   LEVELS,
   RETENTION_DAYS,
   categoriesFor,
+  deletableCategories,
   cleanLogEntry,
   saveLogs,
   cleanImportedEntry,
@@ -424,4 +532,8 @@ module.exports = {
   logActionResult,
   parseCursor,
   findLogs,
+  logDeletion,
+  countLogs,
+  deleteLogs,
+  deleteLog,
 };
