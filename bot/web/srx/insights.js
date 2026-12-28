@@ -24,7 +24,7 @@ const MAX_STAFF = 200;
 // Answered requests for help looked into for each upload of logs
 const MAX_ANSWERED = 50;
 // The checks of SRX's anti-exploit. Anything else a game sends counts as "Other".
-const SECURITY_CHECKS = ['Speed', 'Teleport', 'Fly', 'NoClip', 'Fling', 'Decoys', 'Remotes'];
+const SECURITY_CHECKS = ['Speed', 'Teleport', 'Fly', 'NoClip', 'Fling', 'Decoys', 'Remotes', 'Interactions', 'Handshake', 'Tampering', 'Custom', 'Suspicion'];
 // A request for help is answered fast within this long, and not at all after a while
 const FAST_ANSWER = 5 * MINUTE;
 const MAX_ANSWER = 2 * HOUR;

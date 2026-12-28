@@ -3270,6 +3270,11 @@
     Fling: 'Flinging players',
     Decoys: 'Using fake remotes',
     Remotes: 'Misusing remotes',
+    Interactions: 'Using things from too far away',
+    Handshake: 'Interfering with SRX',
+    Tampering: 'Using a modified game',
+    Custom: "Reported by the game's scripts",
+    Suspicion: 'Suspicious in several ways',
     Other: 'Something else',
   };
   // A Sunday, as the first day of the week in the insights
