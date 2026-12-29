@@ -35,7 +35,8 @@ module.exports = {
       name: 'Tickets',
       value: ticketPanel?.channelId
         ? `Pick a ticket type from the panel in <#${ticketPanel.channelId}> to open a private channel with the support team. ` +
-          'The support team can **Claim Ticket** to take it on, and you or staff can end it with **Close Ticket**.' +
+          'The support team can **Claim Ticket** to take it on, and you or staff can end it with **Close Ticket**. ' +
+          'If you leave the server, your ticket is closed automatically and its transcript saved.' +
           transcriptNote
         : "Tickets haven't been set up in this server yet.",
     });

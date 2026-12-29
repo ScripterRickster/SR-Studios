@@ -33,6 +33,9 @@ const ticketSchema = new mongoose.Schema({
   closedById: String,
   closedAt: Date,
   closeReason: String,
+  // When the bot found that the person who opened the ticket had left the server, and said so in the ticket. The
+  // ticket is then closed automatically.
+  ownerLeftAt: Date,
   // Everyone who took part in the ticket. Only they can view its transcript.
   participants: [{ _id: false, userId: String, name: String }],
   // Only saved when the ticket is closed with a transcript
