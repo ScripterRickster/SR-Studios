@@ -81,7 +81,7 @@ function renderTranscript(ticket, { downloadUrl, downloadedBy, downloadedAt } = 
     ['Type', escapeHtml(ticket.type)],
     ['Opened by', nameOf(ticket.openerId)],
     ['Claimed by', ticket.claimedById ? nameOf(ticket.claimedById) : 'Not claimed'],
-    ['Closed by', nameOf(ticket.closedById)],
+    ['Closed by', ticket.closedById ? nameOf(ticket.closedById) : 'Automatically'],
     ['Opened', formatDate(ticket.openedAt)],
     ['Closed', formatDate(ticket.closedAt)],
     ['Users involved', ticket.participants.map(({ name }) => escapeHtml(name)).join(', ')],

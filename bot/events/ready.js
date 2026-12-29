@@ -1,6 +1,6 @@
 const { ActivityType, Events } = require('discord.js');
 const { ensureHoneypotWarning } = require('../utils/honeypot');
-const { refreshTicketPanel, setMissingTicketExpiry } = require('../utils/tickets');
+const { refreshTicketPanel, setMissingTicketExpiry, startLeftOwnerChecks } = require('../utils/tickets');
 
 module.exports = {
   name: Events.ClientReady,
@@ -20,5 +20,8 @@ module.exports = {
       refreshTicketPanel(guild).catch((err) => console.error(`Ticket panel refresh failed in ${guild.name}:`, err));
       setMissingTicketExpiry(guild).catch((err) => console.error(`Ticket expiry backfill failed in ${guild.name}:`, err));
     }
+
+    // Tickets whose owner left the server while the bot was offline are closed now, and checked for every few minutes
+    startLeftOwnerChecks(client);
   },
 };
