@@ -7,17 +7,22 @@ const INFRACTION_ID = /^[A-Za-z0-9{}_-]{1,64}$/;
 const LOG_ID = /^[A-Za-z0-9_-]{8,64}$/;
 // A game server's job ID ("studio" when it runs in Roblox Studio)
 const JOB_ID = /^[\x21-\x7e]{1,64}$/;
+const GUID = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/i;
 const ASSET_ID = /^(?:rbxassetid:\/\/)?(\d{1,20})$/;
+// How long notes and answers to help tickets can be. Games count an emoji as one character, which is two here.
+const MAX_STAFF_TEXT = { typed: 500, reported: 1000 };
 // Control characters. Longer text keeps its line breaks and tabs.
 const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g;
 const CONTROL_ALL = /[\u0000-\u001f\u007f-\u009f]/g;
 
-// Sent back to the browser as { error: code, message }
+// Sent back to the browser as { error: code, message }, with `details` next to them (a `retryAfter` in seconds is also sent
+// as the Retry-After header)
 class RequestError extends Error {
-  constructor(status, code, message) {
+  constructor(status, code, message, details = {}) {
     super(message);
     this.status = status;
     this.code = code;
+    this.details = details;
   }
 }
 
@@ -59,6 +64,10 @@ function cleanText(value, max, what, { required = false, multiline = false } = {
   return text;
 }
 
+// What a note or an answer to a help ticket says: typed on the website (or in Discord), and as a game reports it
+const typedStaffText = (value, what) => cleanText(value, MAX_STAFF_TEXT.typed, what, { required: true, multiline: true });
+const reportedStaffText = (value) => clip(value, MAX_STAFF_TEXT.reported, { multiline: true });
+
 // A flat object a game sent (like the details of a log entry): up to `maxKeys` of its keys whose values are text (cut to
 // `maxText` characters, and `maxTotal` altogether), numbers or true/false, anything else left out. Keys are cut to 32
 // characters, with dots and a leading $ turned into _, as the database would take them for paths and operators. Null when
@@ -84,6 +93,7 @@ const isUsername = (value) => typeof value === 'string' && USERNAME.test(value);
 const isInfractionId = (value) => typeof value === 'string' && INFRACTION_ID.test(value);
 const isLogId = (value) => typeof value === 'string' && LOG_ID.test(value);
 const isJobId = (value) => typeof value === 'string' && JOB_ID.test(value);
+const isGuid = (value) => typeof value === 'string' && GUID.test(value);
 const colour = (value) => (typeof value === 'string' && COLOUR.test(value) ? value.toLowerCase() : null);
 
 // Text to search for as it is, in a database regular expression
@@ -111,11 +121,14 @@ module.exports = {
   parseInteger,
   clip,
   cleanText,
+  typedStaffText,
+  reportedStaffText,
   flatObject,
   isUsername,
   isInfractionId,
   isLogId,
   isJobId,
+  isGuid,
   colour,
   escapeRegExp,
   assetId,

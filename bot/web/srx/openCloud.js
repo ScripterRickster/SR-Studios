@@ -63,19 +63,20 @@ function openCloudKey(experience) {
   }
 }
 
-// Run once the database is connected. Saved Open Cloud keys that were encrypted with srxencryptionkeyprevious are
-// encrypted again with srxencryptionkey, so the previous one can be removed, and keys neither can decrypt are counted.
-// Only counts are logged, never keys. Returns { reencrypted, unreadable, remaining } (remaining: still on the old key).
-async function reencryptOpenCloudKeys() {
+// What experiences have saved encrypted: where it is, and what the log says about it (never the secrets themselves)
+const SAVED_SECRETS = [
+  { field: 'openCloud.encryptedKey', what: 'saved Open Cloud key(s)', again: 'save them again' },
+  { field: 'discordAlerts.encryptedToken', what: 'saved webhook(s) of Discord alerts', again: 'connect their channels again' },
+];
+
+// Encrypts what's saved in `field` with srxencryptionkeyprevious again with srxencryptionkey. Returns { reencrypted,
+// unreadable, remaining } (see reencryptOpenCloudKeys).
+async function reencryptField(field) {
   const result = { reencrypted: 0, unreadable: 0, remaining: 0 };
-  if (!isEncryptionConfigured()) return result;
-  const experiences = await SrxExperience.find(
-    { 'openCloud.encryptedKey': { $type: 'string' } },
-    { universeId: 1, 'openCloud.encryptedKey': 1 }
-  ).lean();
+  const experiences = await SrxExperience.find({ [field]: { $type: 'string' } }, { universeId: 1, [field]: 1 }).lean();
 
   for (const experience of experiences) {
-    const stored = experience.openCloud.encryptedKey;
+    const stored = field.split('.').reduce((value, key) => value[key], experience);
     let opened;
     try {
       opened = openSecret(stored);
@@ -85,31 +86,44 @@ async function reencryptOpenCloudKeys() {
     }
     if (!opened.stale) continue;
     try {
-      // Only if the owner hasn't saved another key since it was read
+      // Only if the owner hasn't saved another one since it was read
       const { modifiedCount } = await SrxExperience.updateOne(
-        { _id: experience._id, 'openCloud.encryptedKey': stored },
-        { $set: { 'openCloud.encryptedKey': encryptSecret(opened.text) } }
+        { _id: experience._id, [field]: stored },
+        { $set: { [field]: encryptSecret(opened.text) } }
       );
       result.reencrypted += modifiedCount;
     } catch (err) {
       result.remaining += 1;
-      console.error(`SRX Web Panel: the Open Cloud key of experience ${experience.universeId} couldn't be saved again:`, err.message);
+      console.error(`SRX Web Panel: ${field} of experience ${experience.universeId} couldn't be saved again:`, err.message);
     }
   }
+  return result;
+}
 
+// Run once the database is connected. Saved Open Cloud keys, and the webhooks of Discord alerts, that were encrypted with
+// srxencryptionkeyprevious are encrypted again with srxencryptionkey, so the previous one can be removed, and ones neither
+// can decrypt are counted. Only counts are logged, never keys. Returns { reencrypted, unreadable, remaining } (remaining:
+// still on the old key).
+async function reencryptOpenCloudKeys() {
+  const result = { reencrypted: 0, unreadable: 0, remaining: 0 };
+  if (!isEncryptionConfigured()) return result;
   const previous = previousEncryptionSecret();
-  if (result.reencrypted) {
-    console.log(`SRX Web Panel: ${result.reencrypted} saved Open Cloud key(s) are now encrypted with the new srxencryptionkey.`);
-  }
-  if (result.unreadable) {
-    console.warn(
-      previous
-        ? `SRX Web Panel: ${result.unreadable} saved Open Cloud key(s) can't be decrypted with srxencryptionkey or srxencryptionkeyprevious. Their experience owners have to save them again.`
-        : `SRX Web Panel: ${result.unreadable} saved Open Cloud key(s) can't be decrypted with srxencryptionkey. If it was changed, set srxencryptionkeyprevious to the old one; otherwise their experience owners have to save them again.`
-    );
+  for (const { field, what, again } of SAVED_SECRETS) {
+    const { reencrypted, unreadable, remaining } = await reencryptField(field);
+    result.reencrypted += reencrypted;
+    result.unreadable += unreadable;
+    result.remaining += remaining;
+    if (reencrypted) console.log(`SRX Web Panel: ${reencrypted} ${what} are now encrypted with the new srxencryptionkey.`);
+    if (unreadable) {
+      console.warn(
+        previous
+          ? `SRX Web Panel: ${unreadable} ${what} can't be decrypted with srxencryptionkey or srxencryptionkeyprevious. Their experience owners have to ${again}.`
+          : `SRX Web Panel: ${unreadable} ${what} can't be decrypted with srxencryptionkey. If it was changed, set srxencryptionkeyprevious to the old one; otherwise their experience owners have to ${again}.`
+      );
+    }
   }
   if (previous && !result.remaining) {
-    console.log('SRX Web Panel: every readable Open Cloud key uses the new srxencryptionkey, so srxencryptionkeyprevious can be removed.');
+    console.log('SRX Web Panel: everything readable that was saved encrypted uses the new srxencryptionkey, so srxencryptionkeyprevious can be removed.');
   }
   return result;
 }

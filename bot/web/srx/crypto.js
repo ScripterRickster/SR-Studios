@@ -29,7 +29,7 @@ function connectionKeyMatches(key, storedHash) {
   return crypto.timingSafeEqual(actual, Buffer.from(storedHash, 'hex'));
 }
 
-// Open Cloud keys can only be saved when there's a secret to encrypt them with
+// Open Cloud keys, and the webhooks of Discord alerts, can only be saved when there's a secret to encrypt them with
 const isEncryptionConfigured = () => Boolean(process.env.srxencryptionkey);
 
 // Only set while srxencryptionkey is being changed: the old one, so secrets saved with it can still be read (and get

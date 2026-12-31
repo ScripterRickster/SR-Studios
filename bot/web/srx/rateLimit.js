@@ -138,7 +138,7 @@ function createLimiters() {
     // together, which is about 2 GB a day at most.
     webExport: new Limiter('srx-web-export', 10, HOUR),
     webImport: new Limiter('srx-web-import', 120, MINUTE),
-    webImportRows: new Limiter('srx-web-import-rows', 400_000, DAY),
+    webImportRows: new Limiter('srx-web-import-rows', 450_000, DAY),
     webImportRowsAll: new Limiter('srx-web-import-rows-all', 1_000_000, DAY),
     // Failed connection key checks, keyed by address and the universe the request claims to be from (see gameApi.js).
     // Once a key is blocked, failing requests are cut short; the right key always gets through. Requests that don't say
@@ -153,8 +153,10 @@ function createLimiters() {
     gameUniverse: new Limiter('srx-game-universe', 1200, MINUTE),
     // Bytes in the requests of an account's experiences. Even the biggest games send a fraction of it.
     gameBytes: new Limiter('srx-game-bytes', 40_000_000, MINUTE),
-    // Rows game servers write (infractions and staff records), for each experience and for all of them together. Each
-    // request is capped well below these (see gameApi.js), so one request never needs more than they hold.
+    // Staff alerts for Discord, for each experience, as each of these requests has some sent there
+    gameAlerts: new Limiter('srx-game-alerts', 30, MINUTE),
+    // Rows game servers write (infractions, notes, help tickets and staff records), for each experience and for all of them
+    // together. Each request is capped well below these (see gameApi.js), so one request never needs more than they hold.
     gameRows: new Limiter('srx-game-rows', 3000, MINUTE),
     gameRowsAll: new Limiter('srx-game-rows-all', 30_000, MINUTE),
     // Log entries game servers send, with allowances of their own so logs (like chat) can't hold up infractions, staff

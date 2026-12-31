@@ -48,6 +48,9 @@ module.exports = {
       return;
     }
 
+    // The SRX Web Panel's alerts, which can also be in servers the bot isn't in
+    if (await client.srxAlerts?.handleInteraction(interaction)) return;
+
     if (interaction.isMessageComponent()) {
       return run(componentHandlers[interaction.customId], interaction, client);
     }

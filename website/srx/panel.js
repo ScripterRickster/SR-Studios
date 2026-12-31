@@ -11,7 +11,9 @@
   const ID = /^\d{1,20}$/;
   const LOOKUP = /^(?:[A-Za-z0-9_]{3,20}|\d{1,20})$/;
   const SVG = 'http://www.w3.org/2000/svg';
-  const LIMITS = { reason: 400, privateReason: 1000, message: 200, arg: 400 };
+  const TICKET_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+  // How long what's typed can be, and how many answers a help ticket can have
+  const LIMITS = { reason: 400, privateReason: 1000, message: 200, arg: 400, note: 500, answer: 500, answers: 10 };
   const INCIDENT_SOURCES = ['web', 'web-login', 'game-api', 'game-auth', 'game-remote'];
   const LIMITER_NAMES = [
     'srx-login',
@@ -36,6 +38,7 @@
     'srx-game-rows-all',
     'srx-game-log-rows',
     'srx-game-log-rows-all',
+    'srx-game-alerts',
     'srx-game-batch',
     'srx-game-stored',
     'game-remote',
@@ -92,6 +95,8 @@
     download: ['M12 3v12M7 10l5 5 5-5M5 21h14'],
     upload: ['M12 15V3M7 8l5-5 5 5M5 21h14'],
     filter: ['M21 4H3l7 8.3V18l4 2v-7.7z'],
+    ticket: ['M3 8a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v1.5a2.5 2.5 0 0 0 0 5V16a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-1.5a2.5 2.5 0 0 0 0-5z', 'M14 6v2M14 11v2M14 16v2'],
+    send: ['M21 3 10 14M21 3l-7 18-4-7-7-4z'],
   };
 
   function svg(attributes) {
@@ -274,9 +279,13 @@
     if (res.ok) return res;
     const data = await res.json().catch(() => null);
     if (res.status === 401 && data?.error === 'not_logged_in' && state.me?.user) {
-      // The log-in ran out (or the website restarted)
-      state.me.user = null;
-      queueMicrotask(render);
+      // The log-in ran out (or the website restarted). What to show now depends on who's logged in, which is asked again.
+      state.me = { ...state.me, user: null, primary: null, discord: null };
+      if (view) {
+        view.scope.dispose();
+        view.panel = null;
+      }
+      queueMicrotask(start);
     }
     throw new ApiError(res.status, data?.error ?? 'error', data?.message || `Something went wrong (error ${res.status}). Please try again.`, data);
   }
@@ -386,6 +395,10 @@
     };
     input.addEventListener('input', count);
     count();
+    const set = (text) => {
+      input.value = String(text ?? '').slice(0, maxLength);
+      input.dispatchEvent(new Event('input'));
+    };
     const node = element(
       'div',
       { class: 'srx-field' },
@@ -393,7 +406,7 @@
       input,
       hint ? element('p', { id: `${id}-hint`, class: 'srx-hint', text: hint }) : null
     );
-    return { name, node, input, value: () => input.value.trim() };
+    return { name, node, input, value: () => input.value.trim(), set };
   }
 
   function checkField(name, label, { checked = false } = {}) {
@@ -420,6 +433,12 @@
       name: 'durationDays',
       node: element('div', { class: 'srx-duration' }, daysField.node, permanent.node),
       value: () => (permanent.input.checked ? null : Number(daysField.input.value)),
+      // A number of days, or null for permanent
+      set: (length) => {
+        permanent.input.checked = !length;
+        daysField.set(length);
+        sync();
+      },
     };
   }
 
@@ -428,6 +447,160 @@
   const privateField = () =>
     textField('privateReason', 'Private notes', { multiline: true, maxLength: LIMITS.privateReason, placeholder: 'Only staff can see these' });
   const values = (fields) => Object.fromEntries(fields.map((field) => [field.name, field.value()]));
+
+  // Puts a list of the game's preset reasons for `command` (by its name, in any case) above the reason in `fields`. Picking
+  // one fills in the reason, and the duration when there's a field for it. Both can still be changed.
+  function withPresets(panel, command, fields) {
+    const isFor = (preset) => preset.commands.some((name) => name.toLowerCase() === command.toLowerCase());
+    const presets = (panel.data.experience.presetReasons ?? []).filter(isFor);
+    const reason = fields.find(({ name }) => /^reason$/i.test(name));
+    if (!presets.length || !reason) return fields;
+    const duration = fields.find(({ name }) => /^duration(?:Days)?$/i.test(name));
+    // Without a number of days, a ban is permanent. What that means for the game's own commands is up to them.
+    const lengthOf = (preset) => (duration && (preset.days || command.toLowerCase() === 'ban') ? lengthText(preset.days * 86_400) : null);
+    const id = nextId('preset');
+    const options = presets.map((preset, index) => [index, [preset.name, lengthOf(preset)].filter(Boolean).join(' · ')]);
+    const { input, node } = selectField(id, 'Preset reason', 'Choose one…', options);
+    input.setAttribute('aria-describedby', `${id}-hint`);
+    node.append(
+      element('p', { id: `${id}-hint`, class: 'srx-hint', text: duration ? 'Fills in the reason and the duration. You can still change them.' : 'Fills in the reason. You can still change it.' })
+    );
+    input.addEventListener('change', () => {
+      const preset = presets[input.value];
+      if (!preset) return;
+      reason.set(preset.reason);
+      duration?.set(preset.days);
+    });
+    // Who types while it has the focus means the reason. The browser would pick whichever preset starts with that, so it goes
+    // on in the reason instead. In the opened list, typing still looks for one.
+    input.addEventListener('keydown', (event) => {
+      const isText = event.key.length === 1 && event.key !== ' ' && !event.ctrlKey && !event.metaKey && !event.altKey;
+      if (isText && !(CSS.supports('selector(:open)') && input.matches(':open'))) reason.input.focus();
+    });
+    return fields.map((field) => (field === reason ? { ...field, node: [node, field.node] } : field));
+  }
+
+  // What's typed and not sent yet, like a note or an answer. It's kept until it's sent or emptied, so it's still there after
+  // looking someone up. The tab's storage has it as well, by who typed it and for which experience, for after logging in
+  // again: everyone is logged out when the website restarts.
+  const DRAFT = 'srx-draft:';
+  const drafts = new Map();
+  // The last field on the page for each of them
+  const draftFields = new Map();
+
+  function readDraft(key) {
+    try {
+      return drafts.get(key) ?? sessionStorage.getItem(key) ?? '';
+    } catch {
+      return '';
+    }
+  }
+
+  function writeDraft(key, text) {
+    if (text) drafts.set(key, text);
+    else drafts.delete(key);
+    try {
+      if (text) sessionStorage.setItem(key, text);
+      else sessionStorage.removeItem(key);
+    } catch {
+      // Storage is blocked or full, so it's only kept until the page is closed
+    }
+  }
+
+  function forgetDrafts() {
+    drafts.clear();
+    try {
+      for (const key of Object.keys(sessionStorage)) if (key.startsWith(DRAFT)) sessionStorage.removeItem(key);
+    } catch {
+      // Without storage, there's nothing else to forget
+    }
+  }
+
+  // Only when someone logs out themselves, here or in the website's header: when the log-in runs out, drafts stay
+  document.addEventListener('submit', ({ target }) => {
+    if (/^(?:\/srx)?\/logout(?:\?|$)/.test(target.getAttribute('action') ?? '')) forgetDrafts();
+  });
+
+  // Keeps what's typed in `field` as a draft called `name`. Returns what to do when it's sent: `take` the draft first, so
+  // it can't be sent again by someone who leaves and comes back before it's done, and `putBack` what was sent if it failed.
+  function keepDraft(panel, name, field) {
+    const key = `${DRAFT}${state.me.user.robloxId}:${panel.universeId}:${name}`;
+    field.set(readDraft(key));
+    draftFields.set(key, field);
+    field.input.addEventListener('input', () => {
+      // Not from before they left and came back
+      if (draftFields.get(key) === field) writeDraft(key, field.input.value);
+    });
+    return {
+      take: () => writeDraft(key, ''),
+      putBack(text) {
+        const latest = draftFields.get(key);
+        if (!latest.value()) latest.set(text);
+        writeDraft(key, latest.input.value);
+      },
+    };
+  }
+
+  // Buttons to pick one of `items` ({ id, label }) with. `onPick` gets its ID.
+  function choiceGroup(label, items, current, onPick) {
+    const labelId = nextId('choices');
+    const choices = items.map((item) => {
+      const choice = element('button', { type: 'button', class: 'srx-toggle', 'aria-pressed': String(item.id === current) }, item.label);
+      choice.addEventListener('click', () => {
+        if (choice.getAttribute('aria-pressed') === 'true') return;
+        for (const other of choices) other.setAttribute('aria-pressed', String(other === choice));
+        onPick(item.id);
+      });
+      return choice;
+    });
+    return [
+      element('span', { id: labelId, class: 'srx-visually-hidden', text: label }),
+      element('div', { class: 'srx-toggles', role: 'group', 'aria-labelledby': labelId }, choices),
+    ];
+  }
+
+  // A list of items (each with an `id`) that can be shown again and again. Only the ones that changed are drawn again, by
+  // `draw`, so the others keep their place and the focus.
+  function liveList(draw) {
+    const node = element('ul', { class: 'srx-list' });
+    let shown = new Map();
+    function show(items) {
+      const next = new Map(
+        items.map((item) => {
+          const drawn = JSON.stringify(item);
+          const before = shown.get(item.id);
+          return [item.id, before?.drawn === drawn ? before : { drawn, child: draw(item) }];
+        })
+      );
+      let focused = null;
+      for (const [id, { child }] of shown) {
+        if (next.get(id)?.child === child) continue;
+        if (child.contains(document.activeElement)) focused = next.get(id)?.child;
+        child.remove();
+      }
+      let place = node.firstElementChild;
+      for (const { child } of next.values()) {
+        if (child === place) place = place.nextElementSibling;
+        else node.insertBefore(child, place);
+      }
+      shown = next;
+      node.hidden = !items.length;
+      focused?.querySelector('a, button')?.focus({ preventScroll: true });
+      for (const time of node.querySelectorAll('time')) time.textContent = relative(time.dateTime);
+    }
+    return { node, show };
+  }
+
+  // For after "Load more" (`more`), which lost the focus while it was disabled: the first item it added to `list`, at `index`,
+  // gets it, or the button again when nothing was added. Never a button in the item, which can be the one that deletes it.
+  function focusAdded(list, index, more) {
+    if (document.activeElement !== document.body && document.activeElement !== more) return;
+    const added = list.children[index];
+    if (!added) return more.focus();
+    const target = added.querySelector('a') ?? added;
+    if (target === added) added.tabIndex = -1;
+    target.focus();
+  }
 
   // A modal dialog with a form. When `onSubmit` throws, its message is shown in the dialog, which stays open. Resolves
   // with what onSubmit returned, or null if it was closed without submitting. It can't be called off while onSubmit runs.
@@ -485,6 +658,9 @@
         resolve(result);
       });
       document.body.append(dialog);
+      // The first text field gets the focus, even when a list of preset reasons comes before it
+      const first = fields.find(({ input }) => input?.matches('textarea, input:not([type="checkbox"])'));
+      if (first) first.input.autofocus = true;
       dialog.showModal();
     });
   }
@@ -581,7 +757,17 @@
       universeId: ID.test(experience ?? '') ? experience : null,
       tab: params.get('tab') || 'overview',
       user: params.get('user'),
+      ticket: params.get('ticket'),
+      form: params.get('do'),
+      discord: params.get('discord'),
     };
+  }
+
+  // Takes something that only counts once out of the address, so it doesn't happen again when the page is reloaded
+  function forgetParam(name) {
+    const params = new URLSearchParams(location.search);
+    params.delete(name);
+    history.replaceState(null, '', `${location.pathname}?${params}`);
   }
 
   function experienceUrl(universeId, tab = 'overview', extra = {}) {
@@ -701,11 +887,11 @@
   }
 
   // Asks first. With the panel turned off for the experience, it can't be connected again until it's turned back on.
-  async function disconnectExperience(universeId, name, { turnedOff = false } = {}) {
+  async function disconnectExperience(universeId, name, { turnedOff = false, alerts = false } = {}) {
     const after = turnedOff ? "but you can't connect it again while the web panel is turned off for it." : 'and you can connect it again later.';
     const result = await openDialog({
       title: `Disconnect ${name}?`,
-      intro: `Its connection key stops working, and its staff list, waiting actions and any saved Open Cloud key are deleted. Its moderation records are kept, ${after}`,
+      intro: `Its connection key stops working, and its staff list, waiting actions and any saved Open Cloud key are deleted.${alerts ? ' Its alerts stop going to Discord.' : ''} Its moderation records are kept, ${after}`,
       submitLabel: 'Disconnect',
       submitKind: 'danger',
       onSubmit: () => api(`/experiences/${universeId}`, { method: 'DELETE' }),
@@ -1102,6 +1288,7 @@
         list.replaceChildren();
       }
       const mine = generation;
+      const count = list.children.length;
       const filters = Object.entries({ access: access.input.value, q: search.value() }).filter(([, value]) => value);
       more.disabled = true;
       fill(status, loading('Loading the experiences…'));
@@ -1119,6 +1306,7 @@
         if (scope.alive && mine === generation) fill(status, alertBox(err.message, 'error'));
       }
       more.disabled = false;
+      if (!reset) focusAdded(list, count, more);
     }
 
     let typing = null;
@@ -1239,6 +1427,7 @@
         rows.replaceChildren();
       }
       const mine = generation;
+      const count = rows.children.length;
       const filtered = Object.keys(filters()).length > 0;
       clear.hidden = !filtered;
       more.disabled = true;
@@ -1256,6 +1445,7 @@
         if (scope.alive && mine === generation) fill(status, alertBox(err.message, 'error'));
       }
       more.disabled = false;
+      if (!reset) focusAdded(rows, count, more);
     }
 
     // Typed filters apply a moment after typing stops, or straight away with Enter, once they're valid
@@ -1313,17 +1503,19 @@
 
   // ---------- the experience panel ----------
 
+  // `permission` is what someone needs to see it
   const TABS = [
     { id: 'overview', label: 'Overview', icon: 'home', render: renderOverview },
     { id: 'bans', label: 'Bans', icon: 'ban', render: renderBans },
     { id: 'infractions', label: 'Infractions', icon: 'alert', render: renderInfractions },
     { id: 'users', label: 'User lookup', icon: 'search', render: renderLookup },
+    { id: 'tickets', label: 'Tickets', icon: 'ticket', permission: 'tickets', render: renderTickets },
     { id: 'commands', label: 'Commands', icon: 'server', render: renderCommands },
     { id: 'actions', label: 'Actions', icon: 'list', render: renderActions },
     { id: 'logs', label: 'Logs', icon: 'logs', render: renderLogs },
     { id: 'insights', label: 'Insights', icon: 'insights', render: renderInsights },
-    { id: 'data', label: 'Data', icon: 'data', ownerOnly: true, render: renderData },
-    { id: 'settings', label: 'Settings', icon: 'settings', ownerOnly: true, render: renderSettings },
+    { id: 'data', label: 'Data', icon: 'data', permission: 'manageConnection', render: renderData },
+    { id: 'settings', label: 'Settings', icon: 'settings', permission: 'manageConnection', render: renderSettings },
   ];
 
   async function showExperience(scope, next) {
@@ -1433,19 +1625,29 @@
   function buildPanel(scope, initial) {
     let data = initial;
     const universeId = String(data.experience.universeId);
-    const tabs = TABS.filter((tab) => !tab.ownerOnly || data.me.permissions.manageConnection);
+    const canOpen = (tab) => !tab.permission || data.me.permissions[tab.permission];
     const listeners = new Set();
     let tabScope = null;
+    let openTab = null;
     scope.onDispose(() => tabScope?.dispose());
 
     const background = element('div', { class: 'srx-panel-bg', 'aria-hidden': 'true' });
     applyTheme(background, data.theme);
     const title = element('h1', { id: 'srx-panel-title', class: 'srx-title', tabindex: '-1' });
     const content = element('div', { class: 'srx-content' });
-    const navLinks = tabs.map((tab) =>
-      appLink(experienceUrl(universeId, tab.id), { class: 'srx-nav-item', 'data-tab': tab.id }, icon(tab.icon), element('span', { text: tab.label }))
+    // How many tickets are open, next to the name of their tab
+    const openTickets = element('span', { class: 'srx-nav-count', hidden: true });
+    const navLinks = TABS.map((tab) =>
+      appLink(
+        experienceUrl(universeId, tab.id),
+        { class: 'srx-nav-item', 'data-tab': tab.id },
+        icon(tab.icon),
+        element('span', { text: tab.label }),
+        tab.id === 'tickets' ? openTickets : null
+      )
     );
-    const nav = element('nav', { class: 'srx-nav', 'aria-label': 'Panel sections' }, element('ul', {}, navLinks.map((link) => element('li', {}, link))));
+    const navItems = navLinks.map((link) => element('li', {}, link));
+    const nav = element('nav', { class: 'srx-nav', 'aria-label': 'Panel sections' }, element('ul', {}, navItems));
     const chip = element('span', { class: 'srx-chip' });
     const clockNode = element('time', { class: 'srx-clock' });
     const backLink = appLink('/srx', { class: 'srx-back' }, icon('back', 16), 'All experiences');
@@ -1464,6 +1666,14 @@
       const summary = servers ? `${plural(servers, 'server')} · ${plural(experience.playerCount, 'player')}` : 'No servers running';
       fill(chip, element('span', { class: `srx-dot${servers ? ' srx-dot-on' : ''}`, 'aria-hidden': 'true' }), summary);
       brandName.textContent = experience.name;
+      for (const [index, tab] of TABS.entries()) navItems[index].hidden = !canOpen(tab);
+      const open = experience.openTickets ?? 0;
+      openTickets.hidden = !open;
+      fill(
+        openTickets,
+        element('span', { 'aria-hidden': 'true', text: open > 99 ? '99+' : String(open) }),
+        element('span', { class: 'srx-visually-hidden', text: `${numbers.format(open)} open` })
+      );
     }
 
     function tick() {
@@ -1479,6 +1689,8 @@
         data = next;
         applyTheme(background, data.theme);
         updateChrome();
+        // They can't see what's open any more, so that makes way for the overview
+        if (openTab && !canOpen(openTab)) return panel.showTab(route());
         for (const listener of listeners) listener(data);
       } catch (err) {
         if (!scope.alive) return;
@@ -1532,11 +1744,19 @@
       memory: {},
       refresh,
       onData: (listener) => listeners.add(listener),
+      // For what's known sooner than the next refresh, like how many tickets are open
+      update(changes) {
+        data = { ...data, experience: { ...data.experience, ...changes } };
+        updateChrome();
+      },
       showTab(next) {
         // The Incidents tab is part of the Logs tab now
         const wanted = next.tab === 'incidents' ? 'logs' : next.tab;
-        const tab = tabs.find((item) => item.id === wanted) ?? tabs[0];
+        const found = TABS.find((item) => item.id === wanted);
+        const tab = found && canOpen(found) ? found : TABS[0];
+        if (wanted === 'tickets' && tab !== found) toast("You can't see this experience's help tickets. Your rank is too low for that, or they're turned off in the game.", 'warning');
         if (tab.id !== next.tab) history.replaceState(null, '', experienceUrl(universeId, tab.id));
+        openTab = tab;
         tabScope?.dispose();
         tabScope = createScope();
         listeners.clear();
@@ -1548,6 +1768,8 @@
         setTitle(`${tab.label} · ${data.experience.name}`);
         content.replaceChildren();
         tab.render({ panel, content, scope: tabScope, route: next });
+        // A link in the old contents is gone, and the focus with it
+        if (navigated && document.activeElement === document.body) title.focus({ preventScroll: true });
         // Coming from further down the page, go back up to the top of the panel
         const top = root.getBoundingClientRect().top - (document.querySelector('.site-header')?.offsetHeight ?? 0);
         if (navigated && top < 0) window.scrollBy({ top: top - 16 });
@@ -1566,6 +1788,10 @@
     announce: 'Announcement sent.',
     setRank: 'Rank change sent.',
     lookup: 'Asked a game server for their latest records. Check back in a moment.',
+    addNote: 'Note added.',
+    deleteNote: 'Note deleted.',
+    answerTicket: 'Answer sent.',
+    closeTicket: 'Ticket closed.',
   };
 
   const sendAction = (panel, type, body) => api(`/experiences/${panel.universeId}/actions`, { method: 'POST', body: { type, ...body } });
@@ -1590,7 +1816,8 @@
   // A form on the page that sends an action, then clears itself
   function actionForm(panel, type, fields, submitLabel, { kind = 'primary', iconName, onSent } = {}) {
     const submit = button(submitLabel, { kind, iconName, type: 'submit' });
-    const form = element('form', { class: 'srx-form' }, fields.map((field) => field.node), element('div', { class: 'srx-form-actions' }, submit));
+    const nodes = withPresets(panel, type, fields).map((field) => field.node);
+    const form = element('form', { class: 'srx-form' }, nodes, element('div', { class: 'srx-form-actions' }, submit));
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
       submit.disabled = true;
@@ -1608,8 +1835,8 @@
     return form;
   }
 
-  // Warning, kicking, banning or unbanning someone from their profile or the ban list
-  function moderate(panel, type, target, onSent) {
+  // Warning, kicking, banning or unbanning someone, like from their profile or the ban list
+  function moderate(panel, type, target, onSent, intro = null) {
     const name = target.displayName || target.username || `#${target.userId}`;
     const setups = {
       warn: { title: `Warn ${name}`, label: 'Warn', kind: 'danger', fields: [reasonField('Reason', 'They see it the next time they are in game.')] },
@@ -1620,7 +1847,8 @@
     const setup = setups[type];
     return openDialog({
       title: setup.title,
-      fields: setup.fields,
+      intro,
+      fields: withPresets(panel, type, setup.fields),
       submitLabel: setup.label,
       submitKind: setup.kind,
       onSubmit: async (fieldValues) => {
@@ -1632,6 +1860,23 @@
     });
   }
 
+  // Buttons for what someone can do to a player. `banned` is whether they already are, and `onBan` is for opening the form for
+  // a ban in another way.
+  function moderationButtons(panel, user, { banned = false, onSent, onBan } = {}) {
+    const { permissions } = panel.data.me;
+    const act = (type, label, { onClick = () => moderate(panel, type, user, onSent), ...options }) =>
+      permissions[type] ? button(label, { small: true, 'data-do': type, onClick, ...options }) : null;
+    return [
+      act('warn', 'Warn', { iconName: 'alert' }),
+      act('kick', 'Kick', { iconName: 'logout' }),
+      banned ? act('unban', 'Unban', { kind: 'primary', iconName: 'check' }) : act('ban', 'Ban', { kind: 'danger', iconName: 'ban', onClick: onBan }),
+    ].filter(Boolean);
+  }
+
+  // What the form for a ban says when the player is banned already
+  const replacesBan = (ban) =>
+    `They're already banned ${ban.durationSeconds ? `for ${lengthText(ban.durationSeconds)}` : 'permanently'}. This ban takes the place of that one.`;
+
   const STATUS = { pending: ['Waiting', 'muted'], claimed: ['Running', 'accent'], completed: ['Done', 'success'], failed: ['Failed', 'danger'] };
   const ACTION_NAMES = {
     ban: 'Ban',
@@ -1642,8 +1887,24 @@
     lookup: 'Lookup',
     deleteInfraction: 'Delete infraction',
     setRank: 'Change rank',
+    addNote: 'Add note',
+    deleteNote: 'Delete note',
+    answerTicket: 'Answer ticket',
+    closeTicket: 'Close ticket',
   };
-  const TYPE_KINDS = { Ban: 'danger', Unban: 'success', Kick: 'warning', Warn: 'caution', Announcement: 'accent', Lookup: 'muted', 'Change rank': 'accent' };
+  const TYPE_KINDS = {
+    Ban: 'danger',
+    Unban: 'success',
+    Kick: 'warning',
+    Warn: 'caution',
+    Announcement: 'accent',
+    Lookup: 'muted',
+    'Change rank': 'accent',
+    'Add note': 'accent',
+    'Delete note': 'muted',
+    'Answer ticket': 'accent',
+    'Close ticket': 'success',
+  };
   // Where a game put a rank change
   const RANK_PLACES = { server: 'Applied in a server', saved: 'Saved for their next visit' };
 
@@ -1655,6 +1916,10 @@
       text: username ? `@${username}` : `#${user}`,
     });
   }
+
+  // The same for { userId, username }, of which either can be missing
+  const personName = ({ userId, username }) => (username ? `@${username}` : userId ? `#${userId}` : 'someone');
+  const personLink = (panel, person) => (person.userId ? userLink(panel, person.userId, person.username) : personName(person));
 
   // "TARGET" as "Target" and "EXTRA NOTES" as "Extra notes": the names of SRX's command parameters, in sentence case
   function paramLabel(name) {
@@ -1691,6 +1956,8 @@
     const completed = action.status === 'completed';
     const details = [
       params.message ? `“${params.message}”` : null,
+      // A note, or an answer to a help ticket. The website leaves them out for people who can't see those.
+      params.text ? `“${params.text}”` : null,
       params.reason || null,
       action.type === 'ban' ? (params.durationDays ? plural(params.durationDays, 'day') : 'Permanent') : null,
       params.appliedViaCloud ? 'Applied through Open Cloud' : null,
@@ -1698,6 +1965,7 @@
       completed && action.type === 'setRank' && Object.hasOwn(RANK_PLACES, action.result?.where) ? RANK_PLACES[action.result.where] : null,
       // What players saw, when Roblox's filter changed what was typed
       completed && typeof action.result?.shown === 'string' ? `Shown in-game as “${action.result.shown}”` : null,
+      completed && typeof action.result?.delivered === 'boolean' ? (action.result.delivered ? 'They saw it straight away' : 'They see it when they join') : null,
       // What a game said a command did
       completed && command && typeof action.result === 'string' ? action.result : null,
     ].filter(Boolean);
@@ -1722,8 +1990,10 @@
           { class: 'srx-muted srx-small' },
           'By ',
           action.actor?.userId ? userLink(panel, action.actor.userId, action.actor.username) : 'unknown',
+          action.via === 'discord' ? ' from Discord' : null,
           ' · ',
           when(action.createdAt),
+          ticketLink(panel, params.ticketId),
           action.error ? element('span', { class: 'srx-error-text', text: ` · ${action.error}` }) : null
         )
       ),
@@ -1786,8 +2056,12 @@
     );
   }
 
-  function accessCard(data) {
-    const { me } = data;
+  // What only SRX 3.5 and newer have, by a web action that games with it can run
+  const FEATURE_ACTIONS = { notes: 'addNote', deleteNotes: 'deleteNote', tickets: 'answerTicket' };
+  const hasFeature = (panel, feature) => panel.data.experience.actions.includes(FEATURE_ACTIONS[feature]);
+
+  function accessCard(panel) {
+    const { me } = panel.data;
     const labels = {
       ban: 'Ban',
       unban: 'Unban',
@@ -1797,14 +2071,19 @@
       setRank: 'Change ranks',
       manageInfractions: 'Delete infractions',
       deleteLogs: 'Delete logs',
+      notes: 'See and write notes',
+      deleteNotes: "Delete everyone's notes",
+      tickets: 'Answer help tickets',
       manageConnection: 'Manage the connection',
     };
+    // An owner can do everything their game has, so what they can't do isn't listed
+    const listed = Object.entries(labels).filter(([key]) => !FEATURE_ACTIONS[key] || me.permissions[key] || (me.role !== 'owner' && hasFeature(panel, key)));
     return card(
       element('p', { class: 'srx-access-rank' }, 'You have the ', rankChip(me.rankName, me.rankColour), me.role === 'owner' ? " rank as the experience's owner." : ' rank.'),
       element(
         'ul',
         { class: 'srx-permissions' },
-        Object.entries(labels).map(([key, label]) =>
+        listed.map(([key, label]) =>
           element('li', { class: me.permissions[key] ? 'srx-yes' : 'srx-no' }, icon(me.permissions[key] ? 'check' : 'close', 16), element('span', { text: label }))
         )
       )
@@ -1853,7 +2132,7 @@
       section('Game servers', servers),
       section('Staff online', staff),
       me.permissions.announce ? section('Announcement', announceForm(panel)) : null,
-      section('Your access', accessCard(panel.data))
+      section('Your access', accessCard(panel))
     );
   }
 
@@ -1907,6 +2186,7 @@
 
     async function load(reset) {
       if (reset) cursor = null;
+      const count = list.children.length;
       more.disabled = true;
       if (reset) fill(status, loading('Loading bans…'));
       try {
@@ -1925,9 +2205,13 @@
             : 'Worked out from the SRX records, which your game servers keep up to date.';
         fill(status, data.warning ? alertBox(data.warning, 'warning') : null, list.children.length ? null : card(muted('Nobody is banned.')));
       } catch (err) {
-        if (scope.alive) fill(status, alertBox(err.message, 'error'));
+        if (!scope.alive) return;
+        // Older ones are loaded from the end of the list, where nobody sees what's above it
+        if (reset) fill(status, alertBox(err.message, 'error'));
+        else toast(err.message, 'error');
       }
       more.disabled = false;
+      if (!reset) focusAdded(list, count, more);
     }
 
     more.addEventListener('click', () => load(false));
@@ -1981,7 +2265,6 @@
 
   function profileCard(panel, data, reload) {
     const { user, ban, rank, online } = data;
-    const { permissions } = panel.data.me;
     const refresh = button('Refresh from game', { small: true, iconName: 'refresh' });
     refresh.addEventListener('click', async () => {
       refresh.disabled = true;
@@ -1993,13 +2276,8 @@
       refresh.disabled = false;
     });
     const actions = data.owner
-      ? [muted("This is the experience's owner, who can't be moderated.")]
-      : [
-          permissions.warn ? button('Warn', { small: true, iconName: 'alert', onClick: () => moderate(panel, 'warn', user, reload) }) : null,
-          permissions.kick ? button('Kick', { small: true, iconName: 'logout', onClick: () => moderate(panel, 'kick', user, reload) }) : null,
-          permissions.ban && !ban ? button('Ban', { small: true, kind: 'danger', iconName: 'ban', onClick: () => moderate(panel, 'ban', user, reload) }) : null,
-          permissions.unban && ban ? button('Unban', { small: true, kind: 'primary', iconName: 'check', onClick: () => moderate(panel, 'unban', user, reload) }) : null,
-        ];
+      ? muted("This is the experience's owner, who can't be moderated.")
+      : moderationButtons(panel, user, { banned: Boolean(ban), onSent: reload });
     return element(
       'article',
       { class: 'srx-card srx-profile' },
@@ -2193,6 +2471,7 @@
         fill(status, loading('Loading infractions…'));
       }
       const mine = generation;
+      const count = list.children.length;
       more.disabled = true;
       const params = new URLSearchParams();
       if (filters.types.size < INFRACTION_TYPES.length) params.set('type', [...filters.types].join(','));
@@ -2208,9 +2487,11 @@
         fill(status, list.children.length ? null : card(muted(filtered ? 'No infractions match these filters.' : 'Nobody has any infractions yet.')));
       } catch (err) {
         if (!scope.alive || mine !== generation) return;
-        fill(status, alertBox(err.message, 'error'));
+        if (reset) fill(status, alertBox(err.message, 'error'));
+        else toast(err.message, 'error');
       }
       more.disabled = false;
+      if (!reset) focusAdded(list, count, more);
     }
 
     fill(
@@ -2240,7 +2521,130 @@
     load(true);
   }
 
-  async function loadUser(panel, query, box, scope) {
+  // ---------- staff notes ----------
+
+  const TEXT_SOURCES = { game: ' · in the game', datastore: ' · in the game', web: ' · on the web panel', discord: ' · from Discord', import: ' · from a backup' };
+
+  // Something a staff member wrote: a note about a player, or an answer to a help ticket. `more` comes under the text, and
+  // `end` goes at the end of it.
+  function writtenItem(panel, { text, staff, at, source }, { more = null, end = null } = {}) {
+    return element(
+      'li',
+      { class: 'srx-note' },
+      element(
+        'div',
+        { class: 'srx-note-main' },
+        element('p', { class: 'srx-note-text', text }),
+        more,
+        element('p', { class: 'srx-muted srx-small' }, 'By ', personLink(panel, staff), ' · ', when(at), TEXT_SOURCES[source])
+      ),
+      end
+    );
+  }
+
+  // What staff wrote about a player, with a form to add to it. Adding and deleting only change the list.
+  function notesSection(panel, { user, notes }, scope) {
+    const path = `/experiences/${panel.universeId}/users/${user.userId}/notes`;
+    const list = liveList((note) => {
+      const staff = { userId: note.staffId, username: note.staffName };
+      const label = note.own ? 'Delete your note' : `Delete the note by ${personName(staff)}`;
+      const canDelete = note.own || panel.data.me.permissions.deleteNotes;
+      return writtenItem(panel, { ...note, staff, at: note.time * 1000 }, {
+        end: canDelete ? button('Delete', { small: true, kind: 'danger', iconName: 'trash', 'aria-label': label, onClick: () => deleteNote(note) }) : null,
+      });
+    });
+    const empty = card(muted('No notes yet.'));
+    const text = textField('text', 'New note', {
+      multiline: true,
+      maxLength: LIMITS.note,
+      required: true,
+      placeholder: 'What other staff should know about them',
+    });
+    const draft = keepDraft(panel, `note:${user.userId}`, text);
+    const submit = button('Add note', { kind: 'primary', iconName: 'plus', type: 'submit' });
+    const form = element('form', { class: 'srx-form' }, text.node, element('div', { class: 'srx-form-actions' }, submit));
+
+    function show() {
+      list.show(notes);
+      empty.hidden = notes.length > 0;
+    }
+
+    // Adds one to the list that's on the page now: they can have left and come back while it was sent
+    const lists = (panel.memory.notes ??= new Map());
+    lists.set(user.userId, (note) => {
+      notes = [note, ...notes.filter((item) => item.id !== note.id)];
+      show();
+    });
+
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const typed = text.value();
+      submit.disabled = true;
+      draft.take();
+      try {
+        const result = await api(path, { method: 'POST', body: { text: typed } });
+        done(SENT.addNote, result);
+        // Unless they went on typing
+        if (text.value() === typed) text.set('');
+        lists.get(user.userId)(result.note);
+      } catch (err) {
+        draft.putBack(typed);
+        toast(err.message, 'error');
+      }
+      submit.disabled = false;
+      // Disabling it took the focus away
+      if (scope.alive && document.activeElement === document.body) submit.focus();
+    });
+
+    async function deleteNote(note) {
+      let gone = false;
+      const result = await openDialog({
+        title: 'Delete this note?',
+        intro: "It's removed from the SRX records and from your game. This can't be undone.",
+        submitLabel: 'Delete',
+        submitKind: 'danger',
+        onSubmit: () =>
+          api(`${path}/${encodeURIComponent(note.id)}`, { method: 'DELETE' }).catch((err) => {
+            gone = err.status === 404;
+            throw err;
+          }),
+      });
+      if (result) done(SENT.deleteNote, result);
+      if (!scope.alive || !(result || gone)) return;
+      const index = notes.findIndex((item) => item.id === note.id);
+      notes = notes.filter((item) => item.id !== note.id);
+      show();
+      // Its button is gone with it
+      const beside = list.node.children[Math.min(index, notes.length - 1)];
+      (beside?.querySelector('button') ?? beside?.querySelector('a') ?? submit).focus();
+    }
+
+    show();
+    const node = section('Staff notes', muted('Only staff can see these, here and on the panel in the game.'), form, empty, list.node);
+    node.classList.add('srx-notes');
+    return node;
+  }
+
+  // Forms that links to a player's page can open (?do=)
+  const LINKED_FORMS = ['warn', 'kick', 'ban'];
+
+  // Opens the form a link asked for on top of a player's page (`box`), once
+  function openLinkedForm(panel, type, data, box, reload) {
+    forgetParam('do');
+    // The page says so when it's the experience's owner, who can't be moderated
+    if (!LINKED_FORMS.includes(type) || data.owner) return;
+    if (!panel.data.me.permissions[type]) {
+      toast(`Your rank can't ${type} players in this experience.`, 'warning');
+      return;
+    }
+    const intro = type === 'ban' && data.ban ? replacesBan(data.ban) : null;
+    // So the focus goes back to its button once it's closed
+    box.querySelector(`[data-do="${type}"]`)?.focus({ preventScroll: true });
+    moderate(panel, type, data.user, reload, intro);
+  }
+
+  // `form` is the one to open once they've loaded
+  async function loadUser(panel, query, box, scope, form = null) {
     if (!LOOKUP.test(query)) {
       fill(box, alertBox('Enter a Roblox username (3 to 20 letters, numbers or underscores) or a user ID.', 'error'));
       return;
@@ -2250,12 +2654,19 @@
     try {
       data = await api(`/experiences/${panel.universeId}/users/${encodeURIComponent(query)}`);
     } catch (err) {
-      if (scope.alive) fill(box, errorCard(err, () => loadUser(panel, query, box, scope)));
+      if (scope.alive) fill(box, errorCard(err, () => loadUser(panel, query, box, scope, form)));
       return;
     }
     if (!scope.alive) return;
     const reload = () => loadUser(panel, query, box, scope);
-    fill(box, profileCard(panel, data, reload), data.warning ? alertBox(data.warning, 'warning') : null, section('Infractions', infractionList(panel, data, reload)));
+    fill(
+      box,
+      profileCard(panel, data, reload),
+      data.notes ? notesSection(panel, data, scope) : null,
+      data.warning ? alertBox(data.warning, 'warning') : null,
+      section('Infractions', infractionList(panel, data, reload))
+    );
+    if (form) openLinkedForm(panel, form, data, box, reload);
   }
 
   function renderLookup({ panel, content, scope, route: next }) {
@@ -2272,8 +2683,388 @@
     });
     const result = element('div', { class: 'srx-lookup' });
     fill(content, missingCommands(panel, 'users'), section('Find a player', form), result);
-    if (next.user) loadUser(panel, next.user, result, scope);
+    if (next.user) loadUser(panel, next.user, result, scope, next.form);
     else fill(result, card(muted('Look up a player to see their ban and infractions, and to warn, kick or ban them.')));
+  }
+
+  // ---------- help tickets ----------
+
+  const TICKET_LISTS = [
+    { id: 'open', about: 'Reports that players sent in the game, newest first.', none: 'There are no open tickets. When a player reports someone in the game, it shows up here.' },
+    { id: 'closed', about: 'Tickets are deleted 30 days after they were closed. Newest first.', none: 'No tickets were closed in the last 30 days.' },
+  ];
+  // How an answer is doing until a game server has it
+  const ANSWER_STATES = { waiting: ['Waiting for a game server', 'muted'], failed: ['Failed', 'danger'] };
+  // How often answers that are waiting are looked at again, and how many times: every 5 seconds for a minute
+  const ANSWER_CHECK_EVERY = 5000;
+  const ANSWER_CHECKS = 12;
+  // How long the form for a ban can wait for whether they're banned already
+  const BAN_CHECK_TIME = 5000;
+
+  const ticketTitle = ({ user, target }) => `${personName(user)} reported ${personName(target)}`;
+  const ticketUrl = (panel, id) => experienceUrl(panel.universeId, 'tickets', { ticket: id });
+
+  // Leads to the ticket something was done to, for people who can see tickets
+  const ticketLink = (panel, id) =>
+    panel.data.me.permissions.tickets && TICKET_ID.test(id ?? '') ? [' · ', appLink(ticketUrl(panel, id), { class: 'srx-user-link', text: 'Open the ticket' })] : null;
+
+  // A ticket in the list, all of which opens it
+  function ticketItem(panel, ticket) {
+    const { target, answers, closedBy } = ticket;
+    const closed = ticket.status === 'closed';
+    let state = answers.length ? ['Answered', 'success'] : ['New', 'accent'];
+    if (answers.at(-1)?.state === 'failed') state = ['Answer failed', 'danger'];
+    if (closed) state = ['Closed', 'muted'];
+    return element(
+      'li',
+      { class: 'srx-ticket' },
+      avatar(target.avatarUrl, target.username, 'srx-avatar'),
+      element(
+        'div',
+        { class: 'srx-ticket-main' },
+        element('h3', {}, appLink(ticketUrl(panel, ticket.id), { class: 'srx-ticket-link', text: ticketTitle(ticket) })),
+        element('p', { class: 'srx-ticket-reason', text: ticket.reason || 'No reason given' }),
+        element(
+          'p',
+          { class: 'srx-muted srx-small' },
+          when(ticket.createdAt),
+          ` · ${plural(answers.length, 'answer')}`,
+          closed ? [' · closed ', when(ticket.closedAt), closedBy ? ` by ${personName(closedBy)}` : null] : null
+        )
+      ),
+      badge(...state)
+    );
+  }
+
+  function renderTicketList({ panel, content, scope }) {
+    // Kept while the panel is open, so it's still the same one after opening a ticket
+    const memory = (panel.memory.tickets ??= { list: 'open' });
+    const list = liveList((ticket) => ticketItem(panel, ticket));
+    const about = muted('');
+    const status = element('div');
+    const more = button('Load more', { small: true, hidden: true, onClick: () => load({ older: true }) });
+    const openLabel = element('span');
+    let tickets = [];
+    let cursor = null;
+    let generation = 0;
+    let busy = false;
+    // Whether there are older ones on the page than the first ones
+    let extended = false;
+
+    const drawOpen = () => {
+      const open = panel.data.experience.openTickets;
+      openLabel.textContent = Number.isInteger(open) ? `Open (${numbers.format(open)})` : 'Open';
+    };
+
+    // Loads the newest ones, or the next ones after those on the page (`older`). With `quiet`, what's on the page stays
+    // until they're there.
+    async function load({ older = false, quiet = false } = {}) {
+      const mine = (generation += 1);
+      const { id, about: text, none } = TICKET_LISTS.find((item) => item.id === memory.list);
+      const count = tickets.length;
+      busy = true;
+      if (!quiet) more.disabled = true;
+      if (!older && !quiet) {
+        tickets = [];
+        list.show(tickets);
+        more.hidden = true;
+        about.textContent = text;
+        fill(status, loading('Loading the tickets…'));
+      }
+      const params = new URLSearchParams({ status: id, ...(older ? { before: cursor } : {}) });
+      try {
+        const data = await api(`/experiences/${panel.universeId}/tickets?${params}`);
+        if (!scope.alive || mine !== generation) return;
+        tickets = older ? [...tickets, ...data.tickets] : data.tickets;
+        extended = older;
+        cursor = data.nextCursor;
+        more.hidden = !cursor;
+        list.show(tickets);
+        fill(status, tickets.length ? null : card(muted(none)));
+        panel.update({ openTickets: data.open });
+        drawOpen();
+      } catch (err) {
+        if (!scope.alive || mine !== generation) return;
+        if (older) toast(err.message, 'error');
+        else if (!quiet) fill(status, alertBox(err.message, 'error'));
+      } finally {
+        if (mine === generation) {
+          busy = false;
+          more.disabled = false;
+        }
+      }
+      if (older) focusAdded(list.node, count, more);
+    }
+
+    // New ones show up with the panel's refresh, unless that would take the older ones away
+    panel.onData(() => {
+      drawOpen();
+      if (!busy && !extended) load({ quiet: true });
+    });
+    drawOpen();
+    const lists = [
+      { id: 'open', label: openLabel },
+      { id: 'closed', label: 'Closed' },
+    ];
+    fill(
+      content,
+      element(
+        'div',
+        { class: 'srx-section-tools' },
+        choiceGroup('Tickets to show', lists, memory.list, (id) => {
+          memory.list = id;
+          load();
+        }),
+        button('Refresh', { small: true, iconName: 'refresh', onClick: () => load() })
+      ),
+      section('Help tickets', about, status, list.node, more)
+    );
+    load();
+  }
+
+  // Who a ticket is about, who sent it and what it says
+  function ticketCard(panel, ticket, { onBan, onClose }) {
+    const { user, target, closedBy } = ticket;
+    const closed = ticket.status === 'closed';
+    const titleId = nextId('ticket');
+    const moderation = target.userId ? moderationButtons(panel, target, { onBan }) : [];
+    const person = (label, who, ...more) =>
+      element(
+        'div',
+        { class: 'srx-ticket-person' },
+        element('span', { class: 'srx-label', text: label }),
+        element('span', { class: 'srx-log-user' }, avatar(who.avatarUrl, who.username, 'srx-avatar srx-avatar-small'), personLink(panel, who)),
+        more
+      );
+    return element(
+      'article',
+      { class: 'srx-card', 'aria-labelledby': titleId },
+      element(
+        'div',
+        { class: 'srx-ticket-head' },
+        element(
+          'div',
+          { class: 'srx-ticket-main' },
+          element('h2', { id: titleId, class: 'srx-ticket-title', tabindex: '-1', text: ticketTitle(ticket) }),
+          element(
+            'p',
+            { class: 'srx-ticket-facts' },
+            closed ? badge('Closed', 'muted') : badge('Open', 'success'),
+            element('span', { class: 'srx-muted srx-small' }, 'Sent ', when(ticket.createdAt)),
+            closed
+              ? element('span', { class: 'srx-muted srx-small' }, 'Closed ', when(ticket.closedAt), closedBy ? [' by ', personLink(panel, closedBy)] : null)
+              : null
+          )
+        ),
+        closed ? null : button('Close ticket', { small: true, iconName: 'check', onClick: onClose })
+      ),
+      element(
+        'div',
+        { class: 'srx-ticket-people' },
+        person(
+          'Reported player',
+          target,
+          moderation.length ? element('div', { class: 'srx-actions', role: 'group', 'aria-label': `Moderate ${personName(target)}` }, moderation) : null
+        ),
+        person('Sent by', user)
+      ),
+      element('dl', { class: 'srx-ticket-texts' }, fact('Reason', ticket.reason || '—'), fact('Evidence', ticket.evidence || '—'), fact('Notes', ticket.notes || '—'))
+    );
+  }
+
+  function answerItem(panel, answer) {
+    const { shown, state, error } = answer;
+    return writtenItem(panel, answer, {
+      more: [
+        shown ? element('p', { class: 'srx-note-text srx-muted srx-small', text: `Shown in-game as “${shown}”` }) : null,
+        state === 'failed' ? element('p', { class: 'srx-error-text srx-small', text: error ? `It couldn't be sent: ${error}` : "It couldn't be sent." }) : null,
+      ],
+      end: Object.hasOwn(ANSWER_STATES, state) ? badge(...ANSWER_STATES[state]) : null,
+    });
+  }
+
+  // A ticket with its answers, and a form to add one. Everything on it is only drawn again when it changes, so it can be
+  // refreshed while someone types.
+  function renderTicket({ panel, content, scope, route: next }) {
+    const path = `/experiences/${panel.universeId}/tickets/${next.ticket}`;
+    const box = element('div', { class: 'srx-ticket-page' });
+    fill(content, element('div', {}, appLink(experienceUrl(panel.universeId, 'tickets'), { class: 'srx-back' }, icon('back', 16), 'All tickets')), box);
+    if (!TICKET_ID.test(next.ticket)) {
+      fill(box, alertBox("There's no ticket at this address.", 'error'));
+      return;
+    }
+
+    const about = element('div');
+    const answers = liveList((answer) => answerItem(panel, answer));
+    const empty = card(muted('No answers yet.'));
+    const progress = element('p', { class: 'srx-ticket-progress srx-muted srx-small', role: 'status' });
+    const over = muted('');
+    const text = textField('text', 'Your answer', {
+      multiline: true,
+      maxLength: LIMITS.answer,
+      required: true,
+      hint: "They see it in the game, or when they join next. They can't write back.",
+    });
+    const draft = keepDraft(panel, `answer:${next.ticket.toUpperCase()}`, text);
+    const submit = button('Send answer', { kind: 'primary', iconName: 'send', type: 'submit' });
+    const form = element('form', { class: 'srx-form' }, text.node, element('div', { class: 'srx-form-actions' }, submit));
+    let ticket = null;
+    let drawn = null;
+    let generation = 0;
+    let busy = false;
+    // How many more times to look at the answers that are waiting
+    let checks = 0;
+
+    function draw(latest) {
+      if (!ticket) {
+        fill(box, about, section('Answers', empty, answers.node, progress, over, form));
+        setTitle(`${ticketTitle(latest)} · ${panel.data.experience.name}`);
+      }
+      ticket = latest;
+      const { answers: given, ...rest } = ticket;
+      if (drawn !== JSON.stringify(rest)) {
+        const focused = about.contains(document.activeElement);
+        fill(about, ticketCard(panel, ticket, { onBan: ban, onClose: close }));
+        if (focused) about.querySelector('h2').focus({ preventScroll: true });
+      }
+      drawn = JSON.stringify(rest);
+      for (const time of about.querySelectorAll('time')) time.textContent = relative(time.dateTime);
+      answers.show(given);
+      empty.hidden = given.length > 0;
+
+      const waiting = given.some(({ state }) => state === 'waiting');
+      if (!waiting) checks = 0;
+      if (waiting) progress.textContent = checks ? 'Waiting for a game server. This updates by itself.' : 'Still waiting for a game server. The answer goes out as soon as one picks it up.';
+      else if (progress.textContent) progress.textContent = given.at(-1)?.state === 'failed' ? "The answer couldn't be sent." : 'The answer was sent.';
+      drawForm();
+    }
+
+    function drawForm() {
+      const { status, answers: given } = ticket;
+      if (status === 'closed') over.textContent = "This ticket is closed, so it can't be answered any more.";
+      else over.textContent = given.length < LIMITS.answers ? '' : `This ticket has ${plural(given.length, 'answer')}, and that's as many as fit.`;
+      over.hidden = !over.textContent;
+      // What's been typed stays, even when it can't be sent any more
+      form.hidden = !over.hidden && !text.value();
+    }
+
+    // Asks the website for the ticket or to change it, and draws it as it is then. What comes back after something newer was
+    // asked for is out of date, so that isn't drawn.
+    async function ask(work) {
+      const mine = (generation += 1);
+      busy = true;
+      try {
+        const result = await work();
+        if (scope.alive && mine === generation) draw(result.ticket);
+        return result;
+      } finally {
+        if (mine === generation) busy = false;
+      }
+    }
+
+    async function load() {
+      // "Try again" goes away, and the focus with it
+      const retried = !ticket && box.contains(document.activeElement);
+      if (!ticket) {
+        fill(box, loading('Loading the ticket…'));
+        checks = ANSWER_CHECKS;
+      }
+      try {
+        await ask(() => api(path));
+      } catch (err) {
+        // What's there stays when it can't be refreshed
+        if (!scope.alive || ticket) return;
+        // Nothing is waiting for an answer, so it isn't loaded again by itself
+        checks = 0;
+        fill(box, errorCard(err, err.status === 404 ? null : load));
+      }
+      if (retried && document.activeElement === document.body) box.querySelector('h2, button')?.focus({ preventScroll: true });
+    }
+
+    // Someone else can have banned them for the same thing by now, which the ticket doesn't say, so they're looked up first.
+    // When that doesn't work or takes too long, the form opens without it.
+    async function ban({ currentTarget: control }) {
+      const { target } = ticket;
+      const unknown = "It couldn't be checked whether they're banned already. If they are, this ban takes the place of that one.";
+      control.disabled = true;
+      const intro = await Promise.race([
+        api(`/experiences/${panel.universeId}/users/${target.userId}`).then(
+          (data) => (data.ban ? replacesBan(data.ban) : null),
+          () => unknown
+        ),
+        new Promise((resolve) => setTimeout(resolve, BAN_CHECK_TIME, unknown)),
+      ]);
+      control.disabled = false;
+      // Not on top of another tab, or of something else they opened while it took a while
+      if (!scope.alive || document.querySelector('dialog')) return;
+      // Disabling it took the focus away
+      if (document.activeElement === document.body) control.focus({ preventScroll: true });
+      moderate(panel, 'ban', target, null, intro);
+    }
+
+    async function close() {
+      let tried = false;
+      const result = await openDialog({
+        title: 'Close this ticket?',
+        intro: "It can't be answered or opened again after that. It stays here for another 30 days.",
+        body: text.value() ? alertBox("You've typed an answer that you haven't sent yet.", 'warning') : [],
+        submitLabel: 'Close ticket',
+        onSubmit: () => {
+          tried = true;
+          return ask(() => api(`${path}/close`, { method: 'POST' }));
+        },
+      });
+      if (result) {
+        done(SENT.closeTicket, result);
+        panel.refresh();
+      } else if (tried && scope.alive) {
+        // Someone else may have closed it
+        await load();
+      }
+      // Its button is gone with it
+      if (tried && document.activeElement === document.body) about.querySelector('h2')?.focus({ preventScroll: true });
+    }
+
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const typed = text.value();
+      submit.disabled = true;
+      checks = ANSWER_CHECKS;
+      draft.take();
+      try {
+        done(SENT.answerTicket, await ask(() => api(`${path}/answers`, { method: 'POST', body: { text: typed } })));
+        // Unless they went on typing
+        if (text.value() === typed) text.set('');
+        drawForm();
+        // They can have left and come back while it was sent: the ticket that's on the page now shows it then
+        if (!scope.alive) panel.refresh();
+      } catch (err) {
+        draft.putBack(typed);
+        toast(err.message, 'error');
+        // Someone else may have answered or closed it
+        if (scope.alive) load();
+      }
+      submit.disabled = false;
+      // Disabling it took the focus away
+      if (document.activeElement === document.body) (form.hidden ? about.querySelector('h2') : submit)?.focus({ preventScroll: true });
+    });
+
+    scope.every(ANSWER_CHECK_EVERY, () => {
+      if (!checks || busy || document.hidden) return;
+      checks -= 1;
+      load();
+    });
+    // Others can answer and close it too
+    panel.onData(() => {
+      if (ticket && !busy) load();
+    });
+    load();
+  }
+
+  // The list of tickets, or the one in the address
+  function renderTickets(context) {
+    if (context.route.ticket) renderTicket(context);
+    else renderTicketList(context);
   }
 
   // ---------- commands ----------
@@ -2314,7 +3105,7 @@
     return openDialog({
       title: `Run ${command.name}`,
       intro: command.description || null,
-      fields: command.params.map(paramField),
+      fields: withPresets(panel, command.name, command.params.map(paramField)),
       submitLabel: `Run ${command.name}`,
       onSubmit: async (fieldValues) => {
         const args = Object.fromEntries(Object.entries(fieldValues).filter(([, value]) => value !== ''));
@@ -2398,7 +3189,8 @@
     // They show what staff did, so only the experience's owner can delete them
     const owner = panel.data.me.permissions.manageConnection;
     const path = `/experiences/${panel.universeId}/actions`;
-    const list = element('ul', { class: 'srx-list' });
+    // Notes and answers can be long, so on small screens what was done goes below the badges for games that have them
+    const list = element('ul', { class: `srx-list${hasFeature(panel, 'notes') || hasFeature(panel, 'tickets') ? ' srx-long-actions' : ''}` });
     const status = element('div', {}, loading('Loading actions…'));
     // The IDs of the actions on the page, and what it was drawn from
     let shown = [];
@@ -2552,6 +3344,10 @@
     'web-action': 'Web panel',
     'anti-exploit': 'Anti-exploit',
     ticket: 'Report',
+    'ticket-answered': 'Ticket answered',
+    'ticket-closed': 'Ticket closed',
+    'note-added': 'Note added',
+    'note-deleted': 'Note deleted',
     request: 'Help request',
     'request-handled': 'Request handled',
     join: 'Joined',
@@ -2781,6 +3577,7 @@
       const mine = generation;
       // Where the page starts. Live moves it when it cuts the list back to the newest page.
       const from = reset ? null : cursor;
+      const count = list.children.length;
       clear.hidden = unfiltered();
       more.disabled = true;
       try {
@@ -2801,9 +3598,12 @@
         showMore();
         fill(status, list.children.length ? null : emptyState());
       } catch (err) {
-        if (scope.alive && mine === generation) fill(status, alertBox(err.message, 'error'));
+        if (!scope.alive || mine !== generation) return;
+        if (reset) fill(status, alertBox(err.message, 'error'));
+        else toast(err.message, 'error');
       }
       more.disabled = false;
+      if (!reset) focusAdded(list, count, more);
     }
 
     // Live: the newest page is drawn again in the server's order. Game servers send their entries every few seconds, so
@@ -3598,24 +4398,15 @@
       }
     }
 
-    const labelId = nextId('range');
-    const choices = INSIGHT_RANGES.map(({ id, label }) => {
-      const choice = element('button', { type: 'button', class: 'srx-toggle', 'aria-pressed': String(id === memory.range), text: label });
-      choice.addEventListener('click', () => {
-        if (id === memory.range) return;
-        memory.range = id;
-        for (const other of choices) other.setAttribute('aria-pressed', String(other === choice));
-        load();
-      });
-      return choice;
-    });
     fill(
       content,
       element(
         'div',
         { class: 'srx-section-tools' },
-        element('span', { id: labelId, class: 'srx-visually-hidden', text: 'Show the last' }),
-        element('div', { class: 'srx-toggles', role: 'group', 'aria-labelledby': labelId }, choices),
+        choiceGroup('Show the last', INSIGHT_RANGES, memory.range, (id) => {
+          memory.range = id;
+          load();
+        }),
         note
       ),
       body
@@ -3632,6 +4423,8 @@
   // What's in backups, and the parts that can be imported again
   const BACKUP_PARTS = [
     { id: 'infractions', label: 'Infractions', count: (count) => plural(count, 'infraction') },
+    { id: 'notes', label: 'Staff notes', count: (count) => plural(count, 'staff note') },
+    { id: 'tickets', label: 'Help tickets', count: (count) => plural(count, 'help ticket') },
     { id: 'logs', label: 'Logs', count: (count) => plural(count, 'log entry', 'log entries') },
     { id: 'insights', label: 'Insights', count: (count) => plural(count, 'day of insights', 'days of insights') },
     { id: 'staff', label: 'Staff list' },
@@ -3807,7 +4600,7 @@
       intro: `It's from ${dates.format(new Date(data.exportedAt))}. What the web panel already has stays as it is.`,
       fields: parts.map(({ id, count }) => checkField(id, count(data[id].length), { checked: true })),
       submitLabel: 'Import',
-      onSubmit: (picked) => {
+      onSubmit: async (picked) => {
         const wanted = parts.filter(({ id }) => picked[id]);
         if (!wanted.length) throw new Error('Pick what to import.');
         return wanted;
@@ -3862,8 +4655,11 @@
       element('p', {}, element('strong', { text: EXPORT_LIABILITY }))
     );
 
-  function backupCard(panel) {
-    const fields = BACKUP_PARTS.map(({ id, label }) => checkField(id, label, { checked: true }));
+  // Notes and tickets are only for games that have them (SRX 3.5 and newer), or had them: then there are some of them
+  const listedParts = (panel, counts) => BACKUP_PARTS.filter(({ id }) => !FEATURE_ACTIONS[id] || hasFeature(panel, id) || counts[id] > 0);
+
+  function backupCard(panel, parts) {
+    const fields = parts.map(({ id, label }) => checkField(id, label, { checked: true }));
     const save = downloadButton(
       'Download backup',
       () => `/experiences/${panel.universeId}/export?format=json&parts=${fields.filter((field) => field.value()).map((field) => field.name).join(',')}`,
@@ -3881,25 +4677,35 @@
     );
   }
 
-  function spreadsheetCard(panel) {
-    const files = [
-      ['infractions', 'Infractions'],
-      ['logs', 'Logs'],
-      ['insights', 'Insights'],
-      ['staff', 'Staff list'],
-    ];
+  function spreadsheetCard(panel, parts) {
     return card(
       muted("For Excel, Google Sheets and the like. They can't be imported again. For only some of the logs, filter them on the Logs tab and export them there."),
       element(
         'div',
         { class: 'srx-actions' },
-        files.map(([table, label]) => downloadButton(label, () => `/experiences/${panel.universeId}/export?format=csv&table=${table}`, { small: true }))
+        // The settings don't fit in a table
+        parts
+          .filter(({ id }) => id !== 'settings')
+          .map(({ id, label }) => downloadButton(label, () => `/experiences/${panel.universeId}/export?format=csv&table=${id}`, { small: true }))
       )
     );
   }
 
   function renderData({ panel, content, scope }) {
     const stored = element('div', { class: 'srx-card' }, loading());
+    const backup = element('div');
+    const spreadsheets = element('div');
+    let listed = 0;
+
+    // What can be exported, drawn again when it turns out that there's more of it
+    function drawExports(counts) {
+      const parts = listedParts(panel, counts);
+      if (parts.length === listed) return parts;
+      listed = parts.length;
+      fill(backup, backupCard(panel, parts));
+      fill(spreadsheets, spreadsheetCard(panel, parts));
+      return parts;
+    }
 
     async function removeImported(count) {
       const removed = await openDialog({
@@ -3916,14 +4722,17 @@
 
     async function load() {
       try {
-        const { infractions, logs, insightDays, importedLogs, retentionDays } = await api(`/experiences/${panel.universeId}/data`);
+        const { infractions, notes, tickets, logs, insightDays, importedLogs, retentionDays } = await api(`/experiences/${panel.universeId}/data`);
         if (!scope.alive) return;
+        const parts = drawExports({ notes, tickets }).map(({ id }) => id);
         fill(
           stored,
           element(
             'dl',
             { class: 'srx-facts' },
             fact('Infractions', numbers.format(infractions)),
+            parts.includes('notes') ? fact('Staff notes', numbers.format(notes)) : null,
+            parts.includes('tickets') ? fact('Help tickets', numbers.format(tickets)) : null,
             fact('Logs', `${plural(logs, 'entry', 'entries')}, kept for ${retentionDays.logs} days`),
             fact('Insights', `${plural(insightDays, 'day')}, kept for ${retentionDays.insights} days`),
             importedLogs ? fact('Imported logs', `${plural(importedLogs.count, 'entry', 'entries')}, until ${days.format(new Date(importedLogs.keptUntil))}`) : null
@@ -3937,12 +4746,13 @@
       }
     }
 
+    drawExports({});
     fill(
       content,
       section('What the web panel has', stored),
       exportNotice(),
-      section('Backup', backupCard(panel)),
-      section('Spreadsheets', spreadsheetCard(panel)),
+      section('Backup', backup),
+      section('Spreadsheets', spreadsheets),
       section('Import a backup', importCard(panel, load))
     );
     load();
@@ -4084,7 +4894,7 @@
   function disconnectCard(panel) {
     const { name } = panel.data.experience;
     const disconnect = button('Disconnect this experience', { kind: 'danger', iconName: 'trash' });
-    disconnect.addEventListener('click', () => disconnectExperience(panel.universeId, name));
+    disconnect.addEventListener('click', () => disconnectExperience(panel.universeId, name, { alerts: Boolean(panel.data.experience.discordAlerts?.connected) }));
     return card(muted("Disconnect the experience if you don't want to use the SRX Web Panel with it any more."), element('div', { class: 'srx-actions' }, disconnect));
   }
 
@@ -4152,18 +4962,147 @@
     return card(muted('You can always delete both, as the experience’s owner.'), form);
   }
 
-  function renderSettings({ panel, content }) {
-    const draw = () =>
+  // What Discord's page for picking a channel came back with (?discord=)
+  const DISCORD_RESULTS = {
+    connected: ['The Discord channel is connected.', 'success'],
+    cancelled: ['No Discord channel was connected.', 'warning'],
+    failed: ["The Discord channel couldn't be connected. Please try again.", 'error'],
+  };
+
+  // The Discord channel that alerts for staff go to. It's only drawn again when something about it changes.
+  function discordSection(panel) {
+    const path = `/experiences/${panel.universeId}/discord`;
+    const box = element('div', { class: 'srx-card' });
+    let drawn = null;
+
+    // Discord's own page asks for the server and the channel, and comes back here
+    async function connect({ currentTarget: control }) {
+      control.disabled = true;
+      try {
+        const { url } = await api(path, { method: 'POST' });
+        if (typeof url !== 'string' || !url.startsWith('https://discord.com/')) throw new Error("Discord's page couldn't be opened. Please try again.");
+        location.assign(url);
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+      control.disabled = false;
+    }
+
+    async function test({ currentTarget: control }) {
+      control.disabled = true;
+      try {
+        const { discordAlerts } = await api(`${path}/test`, { method: 'POST' });
+        panel.update({ discordAlerts });
+        toast('Test alert sent. It should be in the channel now.');
+      } catch (err) {
+        toast(err.message, 'error');
+        // It can have turned out that the channel isn't connected any more
+        await panel.refresh();
+      }
+      control.disabled = false;
+      draw();
+      // Disabling it took the focus away, unless it's gone altogether
+      if (document.activeElement === document.body) (control.isConnected ? control : box.querySelector('button'))?.focus({ preventScroll: true });
+    }
+
+    async function disconnect() {
+      const result = await openDialog({
+        title: 'Disconnect the Discord channel?',
+        intro: "Your game's alerts stop going there. The ones that are there already stay.",
+        submitLabel: 'Disconnect',
+        submitKind: 'danger',
+        onSubmit: () => api(path, { method: 'DELETE' }),
+      });
+      if (!result) return;
+      panel.update({ discordAlerts: result.discordAlerts });
+      toast('The Discord channel is disconnected.');
+      draw();
+      box.querySelector('button')?.focus({ preventScroll: true });
+    }
+
+    // Why the game doesn't send any, if it doesn't
+    function gameProblem({ enabledInGame }, configured) {
+      const where = 'STAFF_ALERTS, under WebhookSettings in SRXAdminSettings';
+      if (enabledInGame) return null;
+      if (enabledInGame === false) return `Alerts are turned off in your game, so it doesn't send any. Turn on ${where}, and publish the game.`;
+      if (configured) return `Your game's version of SRX doesn't have alerts. Update SRX to 3.5 or newer, turn on ${where}, and publish the game.`;
+      return `Your game hasn't connected yet. For alerts, it needs SRX 3.5 or newer, and ${where}, turned on.`;
+    }
+
+    function draw() {
+      const { discordAlerts: alerts, configured } = panel.data.experience;
+      const latest = JSON.stringify([alerts, configured]);
+      if (!alerts || latest === drawn) return;
+      drawn = latest;
+      const { available, connected, guildId, channelId, connectedAt, connectedBy, problem } = alerts;
+      const inGame = gameProblem(alerts, configured);
+      const channel = ID.test(guildId ?? '') && ID.test(channelId ?? '') ? `https://discord.com/channels/${guildId}/${channelId}` : null;
+      const connectButton = (label, kind) => button([discordLogo(18), label], { kind, onClick: connect });
+      fill(
+        box,
+        muted(
+          'Your staff get a message in a Discord channel when the anti-exploit catches someone, and when a player sends a help ticket or asks for help. With its buttons they can kick or ban the player, or answer the ticket, right from Discord.'
+        ),
+        available
+          ? null
+          : alertBox("This copy of the web panel has no Discord bot, so a channel can't be connected here. Alerts can go to a webhook link instead: put one in STAFF_ALERTS, under WebhookSettings in SRXAdminSettings."),
+        problem ? alertBox(problem, 'warning') : null,
+        inGame ? alertBox(inGame, 'warning') : null,
+        connected
+          ? element(
+              'dl',
+              { class: 'srx-facts' },
+              fact('Channel', channel ? element('a', { class: 'srx-external', href: channel, target: '_blank', rel: 'noopener noreferrer' }, 'Open it in Discord', icon('external', 14)) : '—'),
+              fact('Connected', [when(connectedAt, { exact: true }), connectedBy ? ` by @${connectedBy}` : null])
+            )
+          : null,
+        available
+          ? element(
+              'p',
+              { class: 'srx-muted' },
+              'The buttons work for staff who linked their Discord and Roblox accounts on this website, under ',
+              element('a', { class: 'srx-user-link', href: '/account', text: 'Linked accounts' }),
+              '. They can do the same with them as on the web panel.'
+            )
+          : null,
+        available && !connected ? muted("Discord asks you for the server and the channel. You need the Manage Webhooks permission there.") : null,
+        element(
+          'div',
+          { class: 'srx-actions' },
+          available && connected ? button('Send a test alert', { kind: 'primary', iconName: 'send', onClick: test }) : null,
+          available ? connectButton(...(connected ? ['Connect another channel', ''] : ['Connect a Discord channel', 'discord'])) : null,
+          connected ? button('Disconnect', { kind: 'danger', iconName: 'trash', onClick: disconnect }) : null
+        )
+      );
+    }
+
+    draw();
+    panel.onData(draw);
+    return section('Discord alerts', box);
+  }
+
+  function renderSettings({ panel, content, scope, route: next }) {
+    const discord = panel.data.experience.discordAlerts ? discordSection(panel) : null;
+    const draw = () => {
+      // Saving or removing an Open Cloud key can be done after they went to another tab, which has the page then
+      if (!scope.alive) return;
       fill(
         content,
         section('Connection', connectionCard(panel)),
         section('Who can use the web panel', accessRanksCard(panel)),
         section('Who can delete logs and infractions', deletionCard(panel)),
+        discord,
         section('Roblox Open Cloud (optional)', openCloudCard(panel, draw)),
         section('Theme', themeCard(panel)),
         section('Disconnect', disconnectCard(panel))
       );
+    };
     draw();
+    if (next.discord) {
+      forgetParam('discord');
+      if (Object.hasOwn(DISCORD_RESULTS, next.discord)) toast(...DISCORD_RESULTS[next.discord]);
+      discord?.scrollIntoView({ block: 'center' });
+    }
   }
 
   // ---------- starting up ----------

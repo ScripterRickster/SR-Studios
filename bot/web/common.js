@@ -3,8 +3,9 @@ const { escapeHtml } = require('../utils/format');
 const { getBaseUrl } = require('../utils/verification');
 
 const DISCORD_API = 'https://discord.com/api/v10';
-// Discord only sends people back to redirect URLs registered for the app, so every Discord sign-in on the website
-// (Roblox verification and logging in to the website) comes back to this one URL. It's the only one that needs registering.
+// Discord only sends people back to redirect URLs registered for the app, so everyone who goes to Discord from the website
+// (for Roblox verification, logging in to the website or connecting a channel for the SRX Web Panel's alerts) comes back to
+// this one URL. It's the only one that needs registering.
 const DISCORD_CALLBACK_PATH = '/verify/discord/callback';
 const discordRedirectUri = () => `${getBaseUrl()}${DISCORD_CALLBACK_PATH}`;
 
@@ -39,28 +40,32 @@ async function getWithToken(url, accessToken) {
 }
 
 // `prompt: 'consent'` shows Discord's authorization screen even to people who authorized the app before, so they can
-// switch to another account there
-function discordAuthorizeUrl(state, prompt = 'none') {
+// switch to another account there. `scope` is what to ask for: who they are, unless it says something else.
+function discordAuthorizeUrl(state, { prompt = 'none', scope = 'identify' } = {}) {
   const params = new URLSearchParams({
     client_id: process.env.botclientid,
     response_type: 'code',
     redirect_uri: discordRedirectUri(),
-    scope: 'identify',
+    scope,
     state,
     prompt,
   });
   return `https://discord.com/oauth2/authorize?${params}`;
 }
 
-// Finishes a Discord sign-in: trades the OAuth code for the signed-in user's profile.
-async function fetchDiscordUser(code) {
-  const token = await postForm(`${DISCORD_API}/oauth2/token`, {
+// Trades the OAuth code someone came back from Discord with for Discord's token response
+const fetchDiscordToken = (code) =>
+  postForm(`${DISCORD_API}/oauth2/token`, {
     client_id: process.env.botclientid,
     client_secret: process.env.botclientsecret,
     grant_type: 'authorization_code',
     code,
     redirect_uri: discordRedirectUri(),
   });
+
+// Finishes a Discord sign-in: trades the OAuth code for the signed-in user's profile.
+async function fetchDiscordUser(code) {
+  const token = await fetchDiscordToken(code);
   return getWithToken(`${DISCORD_API}/users/@me`, token.access_token);
 }
 
@@ -130,12 +135,14 @@ function sendPage(res, status, { title, message, actions }) {
 }
 
 module.exports = {
+  DISCORD_API,
   DISCORD_CALLBACK_PATH,
   randomToken,
   readCookie,
   postForm,
   getWithToken,
   discordAuthorizeUrl,
+  fetchDiscordToken,
   fetchDiscordUser,
   sendSitePage,
   sendPage,

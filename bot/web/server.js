@@ -29,6 +29,8 @@ function startWebServer(client) {
 
   // The SRX Web Panel (/srx) and its APIs, with the notice about its free hosting limits here
   const srx = createSrxRouter(client, { hostedNotice: true });
+  // The buttons of its alerts on Discord, for events/interactionCreate.js
+  client.srxAlerts = srx.alerts;
   // Logging in to the website with Discord or Roblox, and linking the two accounts (/account). They share the SRX Web
   // Panel's log-in rate limit.
   const auth = createAuthRouter(client, { loginLimited: srx.loginLimited });
@@ -57,9 +59,10 @@ function startWebServer(client) {
   // The products on the home page, which the owner can edit on the website
   server.use("/api/products", createProductsRouter());
 
-  // Log-ins and account links come back to verification's callbacks, so they're picked out before verification
+  // Log-ins, account links and channels picked for the SRX Web Panel's alerts come back to verification's callbacks, so
+  // they're picked out before verification
   if (isDiscordLoginConfigured()) {
-    server.get(DISCORD_CALLBACK_PATH, auth.discordCallback, account.discordCallback);
+    server.get(DISCORD_CALLBACK_PATH, auth.discordCallback, account.discordCallback, srx.alerts.discordCallback);
   } else {
     console.warn("Logging in to the website with Discord needs publicurl, botclientid and botclientsecret.");
   }

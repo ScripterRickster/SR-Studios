@@ -6,11 +6,15 @@ const SrxInfraction = require('../../models/SrxInfraction');
 const SrxInsight = require('../../models/SrxInsight');
 const SrxLog = require('../../models/SrxLog');
 const SrxImportedLog = require('../../models/SrxImportedLog');
+const SrxNote = require('../../models/SrxNote');
 const SrxStaff = require('../../models/SrxStaff');
+const SrxTicket = require('../../models/SrxTicket');
+const helpTickets = require('./helpTickets');
 const insights = require('./insights');
 const logs = require('./logs');
+const { cleanNote } = require('./notes');
 const records = require('./records');
-const { RequestError, badRequest, isObject, parseId, clip } = require('./validate');
+const { RequestError, badRequest, isObject, list, parseId, clip, reportedStaffText } = require('./validate');
 
 // What backups say they are, so other files aren't taken for one. The version goes up when older copies of the panel
 // couldn't read them any more.
@@ -18,11 +22,12 @@ const FORMAT = 'srx-web-panel-backup';
 const VERSION = 1;
 // What a backup can have in it. Staff and settings are only there to look at: they come from the game, and decide who can
 // use the panel, so they're never imported.
-const PARTS = ['infractions', 'logs', 'insights', 'staff', 'settings'];
+const PARTS = ['infractions', 'notes', 'tickets', 'logs', 'insights', 'staff', 'settings'];
 // Rows read at a time, so neither the website nor the database has to hold a whole history. Log entries can be 6 times as
-// big as infractions, and three kinds of them are read at once.
+// big as infractions, and three kinds of them are read at once. Help tickets can be even bigger, with all of their answers.
 const PAGE = 1000;
 const LOG_PAGE = 200;
+const TICKET_PAGE = 200;
 const MAX_STAFF = 5000;
 const MINUTE = 60 * 1000;
 const DAY = 24 * 60 * MINUTE;
@@ -32,22 +37,37 @@ const MAX_COUNT_TIME = 20 * 1000;
 // Rows of a backup that can be sent at once
 const MAX_BATCH = 500;
 const IMPORT_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
-const FIRST_INFRACTION = Date.UTC(2015, 0, 1) / 1000;
+// Anything in a backup from before isn't a real time
+const FIRST_RECORD = Date.UTC(2015, 0, 1);
 
 const iso = (date) => (date ? new Date(date).toISOString() : null);
 const withoutEmpty = (fields) => Object.fromEntries(Object.entries(fields).filter(([, value]) => value != null && value !== ''));
 
 // ---------- reading an experience's history ----------
 
-// Infractions, newest first, a page at a time
-async function* infractionPages(filter) {
+// Rows of `model` (infractions or notes), newest first, a page at a time
+async function* timePages(model, filter) {
   let last = null;
   for (;;) {
     const after = last ? { $or: [{ time: { $lt: last.time } }, { time: last.time, _id: { $lt: last._id } }] } : {};
-    const rows = await SrxInfraction.find({ ...filter, ...after }).sort({ time: -1, _id: -1 }).limit(PAGE).lean();
+    const rows = await model.find({ ...filter, ...after }).sort({ time: -1, _id: -1 }).limit(PAGE).lean();
     if (rows.length) yield rows;
     if (rows.length < PAGE) return;
     last = rows[rows.length - 1];
+  }
+}
+
+const infractionPages = (filter) => timePages(SrxInfraction, filter);
+
+// Help tickets a page at a time, each kind newest first: the open ones, then the closed ones
+async function* ticketPages(universeId) {
+  for (const status of ['open', 'closed']) {
+    let before = null;
+    do {
+      const page = await helpTickets.findTickets(universeId, { status, before: logs.parseCursor(before), limit: TICKET_PAGE });
+      if (page.tickets.length) yield page.tickets;
+      before = page.nextCursor;
+    } while (before);
   }
 }
 
@@ -82,6 +102,33 @@ const infractionRow = (row) =>
     deletedBy: row.deletedBy,
   });
 
+const noteRow = (row) =>
+  withoutEmpty({
+    id: row.noteId,
+    targetId: row.targetId,
+    text: row.text,
+    staffId: row.staffId,
+    time: row.time,
+    source: row.source,
+  });
+
+const ticketRow = (row) =>
+  withoutEmpty({
+    id: row.ticketId,
+    userId: row.userId,
+    username: row.username,
+    targetId: row.targetId,
+    targetName: row.targetName,
+    reason: row.reason,
+    evidence: row.evidence,
+    notes: row.notes,
+    status: row.status,
+    createdAt: iso(row.createdAt),
+    closedAt: iso(row.closedAt),
+    closedBy: row.closedBy && withoutEmpty(row.closedBy),
+    answers: (row.answers ?? []).map((answer) => withoutEmpty({ ...answer, at: iso(answer.at) })),
+  });
+
 const staffRow = (row) => ({
   userId: row.userId,
   username: row.username ?? '',
@@ -101,6 +148,12 @@ const LISTS = {
   // Deleted ones too, so they stay deleted
   async *infractions({ universeId }) {
     for await (const rows of infractionPages({ universeId })) yield rows.map(infractionRow);
+  },
+  async *notes({ universeId }) {
+    for await (const rows of timePages(SrxNote, { universeId, deletedAt: null })) yield rows.map(noteRow);
+  },
+  async *tickets({ universeId }) {
+    for await (const rows of ticketPages(universeId)) yield rows.map(ticketRow);
   },
   async *logs({ universeId }) {
     for await (const rows of logPages(universeId, { categories: logs.categoriesFor(true) })) yield rows.map(({ imported, ...row }) => withoutEmpty(row));
@@ -153,16 +206,43 @@ const csvTime = (time) => (time ? new Date(time).toISOString().slice(0, 19).repl
 const csvFields = (fields) => Object.entries(fields ?? {}).map(([name, value]) => `${name}: ${value}`).join('; ');
 const yesNo = (value) => (value == null ? '' : value ? 'Yes' : 'No');
 const MADE_ON = { game: 'In the game', datastore: 'In the game', web: 'Web panel', import: 'Backup' };
+// The answers of a help ticket, one below the other: "2026-12-24 01:45:36 StaffAlice: We're on it"
+const NOT_SENT = { waiting: ' (not sent yet)', failed: ' (not sent)' };
+const csvAnswers = (answers) =>
+  (answers ?? [])
+    .map((answer) => `${csvTime(answer.at)} ${answer.staffName ?? 'Staff'}${NOT_SENT[answer.state] ?? ''}: ${answer.text}${answer.shown ? ` (in the game: ${answer.shown})` : ''}`)
+    .join('\n');
+const staffNames = async (universeId) => new Map((await staffOf(universeId)).map((member) => [member.userId, member.username]));
 
 const TABLES = {
   infractions: {
     columns: ['Time (UTC)', 'Type', 'Player ID', 'Reason', 'Private notes', 'Duration', 'Staff', 'Staff ID', 'Made', 'Infraction ID'],
     async *rows({ universeId }) {
-      const names = new Map((await staffOf(universeId)).map((member) => [member.userId, member.username]));
+      const names = await staffNames(universeId);
       for await (const rows of infractionPages({ universeId, deletedAt: null })) {
         yield rows.map((row) => [
           csvTime(row.time * 1000), row.type, row.targetId, row.reason, row.privateReason, row.duration,
           row.staffId ? names.get(row.staffId) : 'SRX (automatic)', row.staffId || null, MADE_ON[row.source], row.infractionId,
+        ]);
+      }
+    },
+  },
+  notes: {
+    columns: ['Time (UTC)', 'Player ID', 'Note', 'Staff', 'Staff ID', 'Made', 'Note ID'],
+    async *rows({ universeId }) {
+      const names = await staffNames(universeId);
+      for await (const rows of timePages(SrxNote, { universeId, deletedAt: null })) {
+        yield rows.map((row) => [csvTime(row.time * 1000), row.targetId, row.text, names.get(row.staffId), row.staffId, MADE_ON[row.source], row.noteId]);
+      }
+    },
+  },
+  tickets: {
+    columns: ['Time (UTC)', 'Status', 'Player', 'Player ID', 'Reported', 'Reported ID', 'Reason', 'Evidence', 'Notes', 'Answers', 'Closed (UTC)', 'Closed by', 'Closed by ID', 'Ticket ID'],
+    async *rows({ universeId }) {
+      for await (const rows of ticketPages(universeId)) {
+        yield rows.map((row) => [
+          csvTime(row.createdAt), row.status === 'closed' ? 'Closed' : 'Open', row.username, row.userId, row.targetName, row.targetId, row.reason, row.evidence, row.notes,
+          csvAnswers(row.answers), csvTime(row.closedAt), row.closedBy?.username, row.closedBy?.userId, row.ticketId,
         ]);
       }
     },
@@ -270,19 +350,71 @@ const sendTable = (req, res, experience, table, filters, now = new Date()) =>
 
 // ---------- importing a backup ----------
 
+// Whether something in a backup can have happened at `time` (in ms)
+const isPossible = (time, now) => time >= FIRST_RECORD && time <= now + DAY;
+
+// The same for a time that's written like "2026-12-24T01:45:36.000Z", as a date: now at the latest, as an answer to a help
+// ticket from the future would keep staff from answering it until then. Null when it can't have.
+function importedDate(text, now) {
+  const time = typeof text === 'string' ? Date.parse(text) : NaN;
+  return isPossible(time, now) ? new Date(Math.min(time, now)) : null;
+}
+
+// When something in a backup was deleted, and by whom, if it was
+function deletionOf(item) {
+  const deletedAt = typeof item.deletedAt === 'string' ? new Date(item.deletedAt) : null;
+  return deletedAt && !Number.isNaN(deletedAt.getTime()) ? { deletedAt, deletedBy: parseId(item.deletedBy) } : {};
+}
+
 function cleanImportedInfraction(item, now) {
-  if (!isObject(item) || !Number.isInteger(item.time) || item.time < FIRST_INFRACTION || item.time > (now + DAY) / 1000) return null;
+  if (!isObject(item) || !Number.isInteger(item.time) || !isPossible(item.time * 1000, now)) return null;
   const targetId = parseId(item.targetId);
   const infraction = records.cleanInfraction(item);
   if (!targetId || !infraction) return null;
-  const deletedAt = typeof item.deletedAt === 'string' ? new Date(item.deletedAt) : null;
   return {
     ...records.infractionFields(targetId, { ...infraction, source: 'import' }, new Date(now)),
     ...withoutEmpty({
       privateReason: clip(item.privateReason, 1000, { multiline: true }),
       excludeAltAccounts: typeof item.excludeAltAccounts === 'boolean' ? item.excludeAltAccounts : null,
     }),
-    ...(deletedAt && !Number.isNaN(deletedAt.getTime()) ? { deletedAt, deletedBy: parseId(item.deletedBy) } : {}),
+    ...deletionOf(item),
+  };
+}
+
+function cleanImportedNote(item, now) {
+  if (!isObject(item) || !Number.isInteger(item.time) || !isPossible(item.time * 1000, now)) return null;
+  const targetId = parseId(item.targetId);
+  const note = cleanNote(item);
+  return targetId && note ? { ...note, targetId, source: 'import', updatedAt: new Date(now) } : null;
+}
+
+// An answer to a help ticket. Nothing is going to send one from the website that was still waiting for that.
+function cleanImportedAnswer(item, now) {
+  const answer = helpTickets.cleanAnswer(item, new Date(now));
+  const at = importedDate(item?.at, now);
+  if (!answer || !at) return null;
+  if (!['web', 'discord'].includes(item.source)) return { ...answer, at };
+  const wasWaiting = item.state === 'waiting';
+  const failed = wasWaiting || item.state === 'failed';
+  return withoutEmpty({
+    ...answer,
+    at,
+    source: item.source,
+    shown: reportedStaffText(item.shown),
+    state: failed ? 'failed' : 'sent',
+    error: wasWaiting ? "It hadn't been sent yet when the backup was made." : failed ? clip(item.error, 500) : null,
+  });
+}
+
+function cleanImportedTicket(item, now) {
+  const createdAt = importedDate(item?.createdAt, now);
+  const ticket = createdAt && helpTickets.cleanTicket({ ...item, answers: [] }, new Date(now));
+  if (!ticket) return null;
+  return {
+    ...ticket,
+    createdAt,
+    ...(ticket.status === 'closed' ? { closedAt: importedDate(item.closedAt, now) ?? createdAt } : {}),
+    answers: list(item.answers, helpTickets.MAX_KEPT_ANSWERS).map((answer) => cleanImportedAnswer(answer, now)).filter(Boolean),
   };
 }
 
@@ -291,13 +423,30 @@ function cleanImportedInfraction(item, now) {
 const SAVERS = {
   infractions: {
     clean: cleanImportedInfraction,
-    async save(universeId, items) {
-      const { added, full } = await records.writeInfractions(
+    save: (universeId, items) =>
+      records.writeInfractions(
         universeId,
         items.map((item) => ({ updateOne: { filter: { universeId, infractionId: item.infractionId }, update: { $setOnInsert: item }, upsert: true } }))
-      );
-      return { added, full };
-    },
+      ),
+  },
+  notes: {
+    clean: cleanImportedNote,
+    save: (universeId, items) =>
+      records.writeRows(
+        'notes',
+        universeId,
+        items.map((item) => ({ updateOne: { filter: { universeId, noteId: item.noteId }, update: { $setOnInsert: item }, upsert: true } }))
+      ),
+  },
+  tickets: {
+    clean: cleanImportedTicket,
+    // They're kept as long as if they had been closed (or answered) just now: for most of them, that time is over
+    save: (universeId, items, now) =>
+      records.writeRows(
+        'tickets',
+        universeId,
+        items.map((item) => helpTickets.ticketInsert(universeId, item, helpTickets.expiry(item.status, now), now))
+      ),
   },
   logs: {
     clean: logs.cleanImportedEntry,
@@ -351,13 +500,17 @@ async function importPiece(universeId, user, { importId, exportedAt, kind, items
 
 // What the panel has on an experience, for its Data page. Deleted infractions count too, as they're in backups.
 async function describeData(universeId) {
-  const count = (model) => model.countDocuments({ universeId }).maxTimeMS(MAX_COUNT_TIME);
-  const [infractions, entries, importedLogs, days, lastImported] = await Promise.all([
-    ...[SrxInfraction, SrxLog, SrxImportedLog, SrxInsight].map(count),
+  const count = (model, filter = {}) => model.countDocuments({ universeId, ...filter }).maxTimeMS(MAX_COUNT_TIME);
+  const [infractions, notes, tickets, entries, importedLogs, days, lastImported] = await Promise.all([
+    count(SrxInfraction),
+    count(SrxNote, { deletedAt: null }),
+    ...[SrxTicket, SrxLog, SrxImportedLog, SrxInsight].map((model) => count(model)),
     SrxImportedLog.findOne({ universeId }, { importedAt: 1 }).sort({ importedAt: -1 }).maxTimeMS(MAX_COUNT_TIME).lean(),
   ]);
   return {
     infractions,
+    notes,
+    tickets,
     logs: entries,
     insightDays: days,
     importedLogs: importedLogs ? { count: importedLogs, keptUntil: iso(new Date(lastImported.importedAt).getTime() + logs.RETENTION_DAYS * DAY) } : null,

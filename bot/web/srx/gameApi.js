@@ -6,9 +6,12 @@ const { createCache } = require('./access');
 const { parseConnectionKey, connectionKeyMatches, hashIp } = require('./crypto');
 const { isRateLimited, sendRateLimited, recordIncident, routeLabel, takeAll } = require('./rateLimit');
 const { isObject, list, bool, parseId, parseInteger, clip, isInfractionId, isJobId } = require('./validate');
+const { DISCORD_FIELDS } = require('./actions');
 const records = require('./records');
 const logs = require('./logs');
 const insights = require('./insights');
+const notes = require('./notes');
+const helpTickets = require('./helpTickets');
 const { isTurnedOff } = require('./webAccess');
 const { Gate, createRouter, takePlace, jsonBody } = require('./gate');
 
@@ -36,6 +39,10 @@ const MAX_STAFF = 200;
 const MAX_REMOVED = 1000;
 const MAX_INCIDENTS = 25;
 const MAX_LOGS = 100;
+const MAX_TICKETS = 20;
+const MAX_ALERTS = 10;
+// Notes in the result of a lookup
+const MAX_LOOKUP_NOTES = 100;
 const ACTION_ID = /^[a-f0-9]{24}$/i;
 const UNIVERSE_HEADER = /^\d{1,20}$/;
 const DAY_SECONDS = 24 * 60 * 60;
@@ -56,11 +63,14 @@ const LOGS_RETRY = 60;
 const BATCH_LIMIT = 'srx-game-batch';
 const STORED_LIMIT = 'srx-game-stored';
 const BUSY_LIMIT = 'srx-game-busy';
-// What a heartbeat needs to know about the experience. Of its settings, which can be big, that's only whether there are any.
+// What a heartbeat needs to know about the experience. Of its settings, which can be big, that's only whether there are any,
+// and whether what came with SRX 3.5 is among them (see records.configWanted).
 const HEARTBEAT_FIELDS = [
   ...['jobId', 'placeId', 'placeVersion', 'playerCount', 'lastSeen', 'startedAt', 'configHash'].map((field) => `servers.${field}`),
-  ...['placeVersions', 'configHash', 'configHashes', 'configUpdatedAt', 'config.saveRanks'],
+  ...['placeVersions', 'configHash', 'configHashes', 'configUpdatedAt', 'config.saveRanks', 'config.notes', ...DISCORD_FIELDS],
 ].join(' ');
+// What sending its staff alerts to Discord needs
+const ALERT_FIELDS = 'universeId name rootPlaceId discordAlerts config.alerts';
 
 // Game servers check in less often as an experience grows, to stay under the srx-game-universe limit
 const heartbeatAfter = (servers) => (servers > 300 ? 120 : 60);
@@ -79,11 +89,11 @@ const bodyGates = () => ({
   handling: new Gate(24 * MB, { each: 8 * MB, waiting: Infinity }),
 });
 
-// While the database with the infractions and logs can't be reached, game servers keep what they have for it and send it
-// again later. An error would make them hold up all of their requests for minutes, heartbeats and web actions included.
-// SRX only keeps infractions when they're turned away, so they get the shortest wait there is.
+// While the database with the history can't be reached, game servers keep what they have for it and send it again later. An
+// error would make them hold up all of their requests for minutes, heartbeats and web actions included. SRX only keeps
+// infractions, notes, help tickets and how actions went when they're turned away, so they get the shortest wait there is.
 const sendLogsLater = (res) => res.json({ ok: true, accepted: 0, duplicates: 0, invalid: 0, processedLogs: 0, logsRetryAfter: LOGS_RETRY });
-const sendInfractionsLater = (res) =>
+const sendHistoryLater = (res) =>
   res.set('Retry-After', '1').status(429).json({ error: 'database_unavailable', message: "The website can't reach its database right now.", retryAfter: 1 });
 
 // How many items of a list sent by a game server are past `max`
@@ -101,8 +111,8 @@ async function loadConnection(universeId) {
 
 // The game server API (section 2 of the SRX Web Panel spec), for /api/srx/v1/game. Game servers send their experience's
 // connection key with every request. `unconnected` remembers universes that aren't connected, and `connections` what
-// loadConnection found of ones that are (caches from access.js).
-function createGameRouter(limiters, { unconnected = createCache(10_000), connections = createCache(10_000) } = {}) {
+// loadConnection found of ones that are (caches from access.js). `alerts` sends staff alerts to Discord (see alerts.js).
+function createGameRouter(limiters, { unconnected = createCache(10_000), connections = createCache(10_000), alerts = null } = {}) {
   const router = createRouter();
   // Who the places in gates are for. Someone can have a lot of experiences, so it isn't each of those.
   const ofAccount = (req) => req.srx.experience.connectedBy?.robloxId ?? req.srx.universeId;
@@ -237,6 +247,12 @@ function createGameRouter(limiters, { unconnected = createCache(10_000), connect
     return short.retryAfter;
   };
 
+  // For the answer when an experience has as many rows of `kind` as it can store (with an incident)
+  const storageFull = (req, kind) => {
+    limitIncident(req, STORED_LIMIT, { rows: kind, limit: records.MAX_STORED[kind] });
+    return { storageFull: true };
+  };
+
   // What was left out of a staff update, for the answer (with an incident for each limit that left something out)
   const staffLimits = (req, { staff, removed, deferred = 0, full }) => {
     const answer = {};
@@ -245,10 +261,7 @@ function createGameRouter(limiters, { unconnected = createCache(10_000), connect
     if (overStaff + deferred) answer.skippedStaff = overStaff + deferred;
     if (overRemoved) answer.skippedRemoved = overRemoved;
     if (overStaff || overRemoved) limitIncident(req, BATCH_LIMIT, { skippedStaff: overStaff, skippedRemoved: overRemoved });
-    if (full) {
-      answer.storageFull = true;
-      limitIncident(req, STORED_LIMIT, { rows: 'staff', limit: records.MAX_STORED.staff });
-    }
+    if (full) Object.assign(answer, storageFull(req, 'staff'));
     return answer;
   };
 
@@ -293,7 +306,8 @@ function createGameRouter(limiters, { unconnected = createCache(10_000), connect
       Object.assign(set, {
         config,
         configHash,
-        configUpdatedAt: now,
+        // The same settings, stored again for what an older copy of this website left out, don't change anyone's rank
+        configUpdatedAt: (configHash === experience.configHash && experience.configUpdatedAt) || now,
         configHashes: records.rememberConfigHash(experience, configHash, now),
         ...records.configIndex(config),
       });
@@ -339,6 +353,10 @@ function createGameRouter(limiters, { unconnected = createCache(10_000), connect
       web: { url: `${getBaseUrl() || `${req.protocol}://${req.get('host')}`}/srx` },
       // Game servers only send logs to panels that say they take them: older copies answer /logs with errors or 429s
       logs: true,
+      // The same for notes, help tickets and staff alerts, which also need a Discord channel to go to
+      notes: true,
+      tickets: true,
+      alerts: Boolean(alerts?.isConnected(experience)),
       ...staffLimits(req, { staff: body.staff, deferred, full }),
     });
   });
@@ -365,7 +383,7 @@ function createGameRouter(limiters, { unconnected = createCache(10_000), connect
     if (events.some((event) => Array.isArray(event?.infractions) && event.infractions.length > MAX_SYNCED)) {
       return badRequest(res, `At most ${MAX_SYNCED} infractions can be synced at once.`);
     }
-    if (!isArchiveConnected()) return sendInfractionsLater(res);
+    if (!isArchiveConnected()) return sendHistoryLater(res);
 
     // Whole events are taken, in order, while their rows fit
     const now = new Date();
@@ -380,7 +398,7 @@ function createGameRouter(limiters, { unconnected = createCache(10_000), connect
     const retryAfter = takeRows(req, rows);
     if (retryAfter) return sendRateLimited(res, retryAfter);
     const written = await unlessDown(records.writeInfractions(universeId, eventRows.slice(0, processed).flat()), null);
-    if (!written) return sendInfractionsLater(res);
+    if (!written) return sendHistoryLater(res);
 
     const answer = { ok: true };
     if (processed < events.length) {
@@ -388,11 +406,57 @@ function createGameRouter(limiters, { unconnected = createCache(10_000), connect
       Object.assign(answer, { processedEvents: processed, skippedEvents: events.length - processed, skippedItems });
       limitIncident(req, BATCH_LIMIT, { processedEvents: processed, skippedEvents: events.length - processed, skippedItems });
     }
-    if (written.full) {
-      answer.storageFull = true;
-      limitIncident(req, STORED_LIMIT, { rows: 'infractions', limit: records.MAX_STORED.infractions });
-    }
+    if (written.full) Object.assign(answer, storageFull(req, 'infractions'));
     res.json(answer);
+  });
+
+  // Notes staff wrote or deleted in the game, or that it made (and deleted) for the website. An event is one row at most.
+  router.post('/notes', limit(limiters.gameWrite), historyJson, requireObject, async (req, res) => {
+    const { universeId } = req.srx;
+    const { events } = req.body;
+    if (!Array.isArray(events)) return badRequest(res, 'events must be a list.');
+    if (events.length > MAX_EVENTS) return badRequest(res, `At most ${MAX_EVENTS} events can be sent at once.`);
+    if (!isArchiveConnected()) return sendHistoryLater(res);
+
+    const now = new Date();
+    const writes = events.flatMap((event) => notes.eventWrites(universeId, event, now));
+    const retryAfter = takeRows(req, writes.length);
+    if (retryAfter) return sendRateLimited(res, retryAfter);
+    const written = await unlessDown(notes.saveEvents(universeId, events, writes), null);
+    if (!written) return sendHistoryLater(res);
+    res.json({ ok: true, ...(written.full ? storageFull(req, 'notes') : {}) });
+  });
+
+  // Help tickets that were sent, answered or closed in the game, each as a whole. They're merged with what's stored of them
+  // (see helpTickets.js).
+  router.post('/tickets', limit(limiters.gameWrite), historyJson, requireObject, async (req, res) => {
+    const { universeId } = req.srx;
+    const { tickets: sent } = req.body;
+    if (!Array.isArray(sent)) return badRequest(res, 'tickets must be a list.');
+    if (sent.length > MAX_TICKETS) return badRequest(res, `At most ${MAX_TICKETS} tickets can be sent at once.`);
+    if (!isArchiveConnected()) return sendHistoryLater(res);
+
+    const now = new Date();
+    const tickets = sent.map((ticket) => helpTickets.cleanTicket(ticket, now)).filter(Boolean);
+    // Each answer can take a write of its own
+    const retryAfter = takeRows(req, tickets.reduce((rows, ticket) => rows + 1 + ticket.answers.length, 0));
+    if (retryAfter) return sendRateLimited(res, retryAfter);
+    const saved = await unlessDown(helpTickets.saveTickets(universeId, tickets, now), null);
+    if (!saved) return sendHistoryLater(res);
+    res.json({ ok: true, ...(saved.full ? storageFull(req, 'tickets') : {}) });
+  });
+
+  // What staff should look at right away, for the Discord channel connected to the experience. All of its servers send to
+  // the same one, so they share a limit.
+  const limitAlerts = (req, res, next) => {
+    if (!isRateLimited(req, res, limiters.gameAlerts, String(req.srx.universeId), gameIncident(req.srx))) next();
+  };
+  router.post('/alerts', limit(limiters.gameWrite), limitAlerts, json, requireObject, async (req, res) => {
+    const { alerts: sent } = req.body;
+    if (!Array.isArray(sent)) return badRequest(res, 'alerts must be a list.');
+    if (sent.length > MAX_ALERTS) return badRequest(res, `At most ${MAX_ALERTS} alerts can be sent at once.`);
+    const experience = alerts && sent.length ? await SrxExperience.findOne({ _id: req.srx.experience._id }).select(ALERT_FIELDS).lean() : null;
+    res.json({ ok: true, sent: experience ? await alerts.deliver(experience, sent) : 0 });
   });
 
   // Claims actions for this server. They have to be acknowledged within the lease, or other servers can claim them.
@@ -409,23 +473,26 @@ function createGameRouter(limiters, { unconnected = createCache(10_000), connect
     const { universeId, jobId } = req.srx;
     const notClaimed = () => res.status(409).json({ error: 'not_claimed', message: 'This server does not hold the lease on this action.' });
     if (!ACTION_ID.test(req.params.id)) return notClaimed();
-    const claimed = { _id: req.params.id, universeId, status: 'claimed', claimedBy: jobId };
-    const current = await SrxAction.findOne(claimed, { type: 1, targetId: 1 }).lean();
-    if (!current) return notClaimed();
+    const claimed = await SrxAction.findOne({ _id: req.params.id, universeId, status: 'claimed', claimedBy: jobId }).lean();
+    if (!claimed) return notClaimed();
 
     const ok = req.body.ok === true;
-    const lookup = current.type === 'lookup' ? cleanLookupResult(req.body.result) : null;
+    const lookup = claimed.type === 'lookup' ? cleanLookupResult(req.body.result) : null;
     const now = new Date();
-    const action = await records.finishAction(
-      claimed,
-      { ok, error: ok ? null : clip(req.body.error, 500) || 'failed', result: lookup ? lookup.result : cleanResult(req.body.result) },
-      now
-    );
+    const outcome = { ok, error: ok ? null : clip(req.body.error, 500) || 'failed', result: lookup ? lookup.result : cleanResult(req.body.result) };
+    // What a note or a help ticket says about it is in the history. While that can't be reached, the game says it again later.
+    const isLater = records.HISTORY_ACTIONS.includes(claimed.type) && !isArchiveConnected();
+    const action = isLater ? undefined : await unlessDown(records.finishAction(claimed, outcome, now), undefined);
+    if (action === undefined) return sendHistoryLater(res);
     if (!action) return notClaimed();
-    // A lookup's infractions count against the row allowances too, but the acknowledgement goes through either way
-    if (ok && lookup && action.targetId && !takeRows(req, lookup.infractions.length)) {
-      const { full } = await unlessDown(records.saveInfractions(universeId, action.targetId, lookup.infractions, now), {});
-      if (full) limitIncident(req, STORED_LIMIT, { rows: 'infractions', limit: records.MAX_STORED.infractions });
+    // A lookup's infractions and notes count against the row allowances too, but the acknowledgement goes through either way
+    if (ok && lookup && action.targetId) {
+      for (const [kind, save] of [['infractions', records.saveInfractions], ['notes', notes.saveNotes]]) {
+        const rows = lookup[kind];
+        if (takeRows(req, rows.length)) continue;
+        const { full } = await unlessDown(save(universeId, action.targetId, rows, now), {});
+        if (full) storageFull(req, kind);
+      }
     }
     res.json({ ok: true });
   });
@@ -578,7 +645,7 @@ function cleanResult(value, depth = 0, room = { left: MAX_RESULT }) {
   );
 }
 
-// The result of a lookup: the player's ban (kept with the action) and their infractions (saved with the others)
+// The result of a lookup: the player's ban (kept with the action), and their infractions and notes (saved with the others)
 function cleanLookupResult(value) {
   const result = isObject(value) ? value : {};
   const ban = isObject(result.ban) ? result.ban : null;
@@ -599,6 +666,8 @@ function cleanLookupResult(value) {
       infractionCount: infractions.length,
     },
     infractions,
+    // Not counted in the result: everyone with the panel sees that, but not everyone may know about notes
+    notes: list(result.notes, MAX_LOOKUP_NOTES).map(notes.cleanNote).filter(Boolean),
   };
 }
 

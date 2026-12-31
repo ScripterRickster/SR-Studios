@@ -210,20 +210,27 @@ async function logImport(universeId, importId, user, exportedAt, added) {
 
 // ---------- actions taken on the web panel ----------
 
-// What the log says about an action taken on the web panel, like "Builderman banned Noob123 from the web panel". `shown`
-// has names for what the action only has IDs of: `rank`, the name of the rank a rank change gives.
-function webActionMessage({ type, actor, targetId, targetName, params = {} }, shown = {}) {
+// What the log says about an action taken on the web panel, like "Builderman banned Noob123 from the web panel", or "from
+// Discord" for the buttons of the alerts there. `shown` has names for what the action only has IDs of: `rank`, the name of
+// the rank a rank change gives.
+function webActionMessage({ type, actor, targetId, targetName, params = {}, via }, shown = {}) {
   const who = actor?.username || `User ${actor?.userId}`;
   const whom = targetName || `user ${targetId}`;
-  if (type === 'announce') return `${who} made an announcement from the web panel`;
-  if (type === 'deleteInfraction') return `${who} deleted an infraction of ${whom} from the web panel`;
-  if (type === 'setRank') return `${who} changed ${whom}'s rank to ${shown.rank || `rank ${params.rankId}`} from the web panel`;
-  if (type === 'command') return `${who} ran ${params.command}${targetId ? ` on ${whom}` : ''} from the web panel`;
-  return `${who} ${WEB_VERBS[type] ?? type} ${whom} from the web panel`;
+  const from = via === 'discord' ? 'from Discord' : 'from the web panel';
+  if (type === 'announce') return `${who} made an announcement ${from}`;
+  if (type === 'deleteInfraction') return `${who} deleted an infraction of ${whom} ${from}`;
+  if (type === 'setRank') return `${who} changed ${whom}'s rank to ${shown.rank || `rank ${params.rankId}`} ${from}`;
+  if (type === 'command') return `${who} ran ${params.command}${targetId ? ` on ${whom}` : ''} ${from}`;
+  if (type === 'addNote') return `${who} added a note about ${whom} ${from}`;
+  if (type === 'deleteNote') return `${who} deleted a note about ${whom} ${from}`;
+  if (type === 'answerTicket') return `${who} answered ${whom}'s help ticket ${from}`;
+  if (type === 'closeTicket') return `${who} closed ${whom}'s help ticket ${from}`;
+  return `${who} ${WEB_VERBS[type] ?? type} ${whom} ${from}`;
 }
 
 // What an action taken on the web panel was sent with, for the log (nothing secret is ever in an action). A command's are
-// its arguments, with players by name in `shown.args` where they're known.
+// its arguments, with players by name in `shown.args` where they're known. What a note or an answer to a help ticket says is
+// left out: everyone with the panel sees the logs, but not everyone may see those.
 function webActionArgs({ type, params = {} }, shown = {}) {
   const days = params.durationDays;
   const args =
@@ -238,6 +245,8 @@ function webActionArgs({ type, params = {} }, shown = {}) {
           appliedViaCloud: params.appliedViaCloud || null,
           message: params.message,
           infractionId: params.infractionId,
+          noteId: params.noteId,
+          ticketId: params.ticketId,
         });
   return Object.keys(args).length ? args : null;
 }
@@ -295,6 +304,13 @@ async function logActionResult(action) {
 // ---------- the Logs page ----------
 
 const userJson = (user) => (user?.userId || user?.username ? { userId: user.userId ?? null, username: user.username ?? null } : null);
+
+// Entries about help tickets: what the game logs of them, and what staff did with one on the website. They say who reported
+// whom, so people who can't see help tickets don't get to see these either.
+const ABOUT_TICKETS = [
+  { category: 'helptickets', kind: { $in: ['ticket', 'ticket-answered', 'ticket-closed'] } },
+  { kind: 'web-action', command: { $in: ['answerTicket', 'closeTicket'] } },
+];
 
 // An entry as the Logs page gets it
 const logJson = (log) => ({
@@ -371,9 +387,11 @@ function categoryFilter(categories, levels) {
   return others.length ? { $or: [{ category: { $in: others } }, system] } : system;
 }
 
-// Entries of `categories` that match the other filters of the Logs page (see findLogs)
-function entryFilter(universeId, categories, { levels = null, search = '', userId = null, jobId = null }) {
+// Entries of `categories` that match the other filters of the Logs page (see findLogs). The search never looks at arguments
+// and details: not everyone gets to see all of those, and finding an entry by them would give them away.
+function entryFilter(universeId, categories, { levels = null, search = '', userId = null, jobId = null, hideTickets = false }) {
   const and = [categoryFilter(categories, levels)];
+  if (hideTickets) and.push({ $nor: ABOUT_TICKETS });
   if (search) {
     const pattern = { $regex: escapeRegExp(search), $options: 'i' };
     and.push({ $or: ['message', 'actor.username', 'target.username', 'command'].map((field) => ({ [field]: pattern })) });
@@ -388,12 +406,13 @@ const newestFirst = (a, b) => b.at - a.at || (String(a._id) < String(b._id) ? 1 
 // A page of an experience's logs, newest first: entries of `categories` (with the spam incidents when they include
 // "incidents"), matching `search` (text), `userId` (who did it or had it done to them) and `jobId`, from `before` (a
 // parsed cursor) on. Entries, imported ones and incidents are each read up to a page and merged by time, so the next page
-// carries on right after the last entry on this one. Returns { logs, nextCursor }.
-async function findLogs(universeId, { categories, levels = null, search = '', userId = null, jobId = null, before = null, limit }) {
+// carries on right after the last entry on this one. `hideTickets` is for people who can't see help tickets. Returns
+// { logs, nextCursor }.
+async function findLogs(universeId, { categories, levels = null, search = '', userId = null, jobId = null, before = null, limit, hideTickets = false }) {
   const after = (field) => (before ? { [field]: { $lte: before.at }, $nor: [{ [field]: before.at, _id: { $gte: before.id } }] } : {});
   const readEntries = (model, entryCategories) =>
     model
-      .find({ ...entryFilter(universeId, entryCategories, { levels, search, userId, jobId }), ...after('at') })
+      .find({ ...entryFilter(universeId, entryCategories, { levels, search, userId, jobId, hideTickets }), ...after('at') })
       .sort({ at: -1, _id: -1 })
       .limit(limit + 1)
       .maxTimeMS(MAX_QUERY_TIME)
@@ -507,9 +526,9 @@ async function deleteLogs(universeId, user, filters, until, time = DELETE_TIME) 
 }
 
 // Deletes one entry of `categories` for `user`, and logs that they did. Returns the same as deleteLogs, or null when there's
-// no such entry.
-async function deleteLog(universeId, user, id, categories) {
-  const filter = { universeId, id, category: { $in: categories } };
+// no such entry (or it's one that `hideTickets` hides).
+async function deleteLog(universeId, user, id, categories, { hideTickets = false } = {}) {
+  const filter = { universeId, id, category: { $in: categories }, ...(hideTickets ? { $nor: ABOUT_TICKETS } : {}) };
   const models = [SrxLog, SrxImportedLog];
   const [sent, imported] = await Promise.all(models.map((model) => model.findOne(filter, { category: 1 }).lean()));
   if (!sent && !imported) return null;
@@ -535,6 +554,7 @@ module.exports = {
   logImport,
   logWebAction,
   logActionResult,
+  cursorAfter,
   parseCursor,
   findLogs,
   logDeletion,

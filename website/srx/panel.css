@@ -646,12 +646,13 @@ textarea.srx-input {
   scrollbar-color: rgba(255, 255, 255, 0.25) transparent;
 }
 
-/* Grids whose content (like code and tables) scrolls instead of stretching them */
+/* Grids whose content (like code, tables and lists with long names) scrolls or is cut off instead of stretching them */
 .srx-content,
 .srx-section,
 .srx-page-body,
 .srx-card,
 .srx-form,
+.srx-field,
 .srx-dialog-form {
   grid-template-columns: minmax(0, 1fr);
 }
@@ -728,7 +729,9 @@ textarea.srx-input {
 .srx-ban,
 .srx-action,
 .srx-infraction,
-.srx-command {
+.srx-command,
+.srx-note,
+.srx-ticket {
   display: flex;
   align-items: flex-start;
   gap: 0.85rem;
@@ -741,14 +744,18 @@ textarea.srx-input {
 .srx-ban p,
 .srx-action p,
 .srx-infraction p,
-.srx-command p {
+.srx-command p,
+.srx-note p,
+.srx-ticket p {
   margin: 0;
 }
 
 .srx-ban-main,
 .srx-action-main,
 .srx-infraction-main,
-.srx-command-main {
+.srx-command-main,
+.srx-note-main,
+.srx-ticket-main {
   display: grid;
   flex: 1;
   gap: 0.3rem;
@@ -764,6 +771,8 @@ textarea.srx-input {
 
 .srx-ban-reason,
 .srx-infraction-reason,
+.srx-note-text,
+.srx-ticket-reason,
 .srx-action-main p {
   overflow-wrap: anywhere;
   white-space: pre-line;
@@ -1039,6 +1048,147 @@ textarea.srx-input {
   flex-wrap: wrap;
   align-items: center;
   gap: 0.6rem;
+}
+
+/* ---------- staff notes, on a player's page, and answers to help tickets ---------- */
+
+.srx-notes {
+  margin: 1.5rem 0;
+}
+
+/* On small screens, where what's next to the text doesn't fit, it goes underneath */
+.srx-note-main {
+  flex-basis: 14rem;
+}
+
+/* ---------- help tickets ---------- */
+
+/* All of a ticket in the list opens it: the link is stretched over it */
+.srx-ticket {
+  position: relative;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.srx-ticket:hover {
+  border-color: color-mix(in srgb, var(--accent) 60%, transparent);
+  background: var(--surface-hover);
+}
+
+.srx-ticket h3 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.srx-ticket-link {
+  color: var(--text);
+  text-decoration: none;
+}
+
+.srx-ticket-link::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: var(--card-radius);
+}
+
+.srx .srx-ticket-link:focus-visible {
+  outline: none;
+}
+
+.srx-ticket-link:focus-visible::after {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* The first lines of it, without its line breaks. All of it is on the ticket's own page. */
+.srx-ticket .srx-ticket-reason {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  white-space: normal;
+}
+
+.srx-ticket-page {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.5rem;
+}
+
+.srx-ticket-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem 1rem;
+}
+
+.srx-ticket-head .srx-ticket-main {
+  flex-basis: 14rem;
+}
+
+.srx-ticket-title {
+  margin: 0;
+  font-size: 1.2rem;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.srx .srx-ticket-title:focus-visible {
+  outline: none;
+}
+
+.srx-ticket-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.75rem;
+  margin: 0;
+}
+
+.srx-ticket-people {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: 1rem;
+}
+
+.srx-ticket-person {
+  display: grid;
+  align-content: start;
+  justify-items: start;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+/* What the player wrote, each part under its name */
+.srx-ticket-texts {
+  margin: 0;
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--line);
+}
+
+.srx-ticket-texts dt {
+  color: var(--muted);
+  font-size: 0.84rem;
+  font-weight: 600;
+}
+
+.srx-ticket-texts dd {
+  margin: 0.2rem 0 0;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.srx-ticket-texts dd + dt {
+  margin-top: 0.8rem;
+}
+
+/* Says how an answer is doing. It's always there, so screen readers notice when it changes, but only takes up space then. */
+.srx-ticket-progress:empty {
+  margin-top: -0.75rem;
 }
 
 /* ---------- commands: the experience's cross-server commands ---------- */
@@ -1937,6 +2087,21 @@ a.srx-experience:hover {
   font-weight: 600;
 }
 
+/* How many there are to look at, like open tickets */
+.srx-nav-count {
+  min-width: 1.4rem;
+  margin-left: auto;
+  padding: 0.1rem 0.4rem;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 0.74rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+  text-align: center;
+}
+
 .srx-chip {
   display: inline-flex;
   align-items: center;
@@ -2610,7 +2775,9 @@ a.srx-experience:hover {
   .srx-ban,
   .srx-action,
   .srx-infraction,
-  .srx-command {
+  .srx-command,
+  .srx-note,
+  .srx-ticket {
     flex-wrap: wrap;
   }
 
@@ -2620,6 +2787,28 @@ a.srx-experience:hover {
 
   .srx-permissions-wide li > span {
     grid-column: 2;
+  }
+
+  /* How a ticket is doing goes under its text, next to its picture */
+  .srx-ticket .srx-ticket-main {
+    flex-basis: calc(100% - 3.35rem);
+  }
+
+  .srx-ticket .srx-badge {
+    margin-left: 3.35rem;
+  }
+
+  .srx-long-actions .srx-action {
+    gap: 0.5rem;
+  }
+
+  .srx-long-actions .srx-action-main {
+    order: 1;
+    flex-basis: 100%;
+  }
+
+  .srx-long-actions .srx-action-main + .srx-badge {
+    margin-left: auto;
   }
 
   .srx-log {

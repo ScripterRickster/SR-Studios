@@ -1,12 +1,15 @@
 const SrxExperience = require('../../models/SrxExperience');
 const SrxStaff = require('../../models/SrxStaff');
 const SrxInfraction = require('../../models/SrxInfraction');
+const SrxNote = require('../../models/SrxNote');
+const SrxTicket = require('../../models/SrxTicket');
 const SrxAction = require('../../models/SrxAction');
 const SrxImportedLog = require('../../models/SrxImportedLog');
-const { unlessDown } = require('../../db');
+const { isArchiveConnected, isDown, reportDown, unlessDown } = require('../../db');
 const { createCache } = require('./access');
 const { logActionResult, logDeletion } = require('./logs');
-const { isObject, list, bool, parseId, parseInteger, clip, colour, assetId, fraction, isInfractionId } = require('./validate');
+const openCloud = require('./openCloud');
+const { isObject, list, bool, parseId, parseInteger, clip, colour, assetId, fraction, isInfractionId, reportedStaffText } = require('./validate');
 
 const MINUTE = 60 * 1000;
 // A game server that hasn't sent a heartbeat for this long is taken off the list
@@ -20,10 +23,33 @@ const INFRACTION_TYPES = { ban: 'Ban', unban: 'Unban', kick: 'Kick', warn: 'Warn
 // The web action types game servers can run. Games say which ones they run in their config; SRX 3.0 and 3.1 don't, and
 // run the legacy ones.
 const LEGACY_ACTIONS = ['ban', 'unban', 'kick', 'warn', 'announce', 'lookup', 'deleteInfraction'];
-const WEB_ACTIONS = [...LEGACY_ACTIONS, 'setRank', 'command'];
+// The first SRX version with preset reasons, notes, help tickets and staff alerts on the web panel
+const STAFF_TOOLS = [3, 5];
+// The action types added since, with the first SRX version that can run them
+const ADDED_ACTIONS = [
+  { since: [3, 2], types: ['setRank', 'command'] },
+  { since: STAFF_TOOLS, types: ['addNote', 'deleteNote', 'answerTicket', 'closeTicket'] },
+];
+const WEB_ACTIONS = [...LEGACY_ACTIONS, ...ADDED_ACTIONS.flatMap(({ types }) => types)];
+// The ones with something in them that not everyone with the panel may read, with the permission that takes
+const PRIVATE_ACTIONS = { addNote: 'notes', answerTicket: 'tickets' };
+// The ones that a note or an answer has to hear the end of. Those are in the database with the history, and nothing else
+// would ever put them right, so these actions are only over once they have (see finishAction).
+const HISTORY_ACTIONS = ['addNote', 'deleteNote', 'answerTicket'];
+// The ones that can't run before others about the same ticket or note are over, with the type of those. In another server
+// they could get ahead of them: then the answer would fail, or the note would be saved after it was deleted.
+const WAITS_FOR = { closeTicket: 'answerTicket', deleteNote: 'addNote' };
+// Why the ones that were waiting when their experience was disconnected failed
+const DISCONNECTED = 'The experience was disconnected before a game server sent it.';
 // Parameters a cross-server command can have
 const MAX_PARAMS = 12;
 const USER_BIND = /^[A-Za-z0-9_]{1,20}$/;
+// How long a reason typed on the panel can be, and a ban from there (in days). The game's preset reasons go by the same.
+const MAX_REASON = 400;
+const MAX_DAYS = 36_500;
+// Preset reasons a game can have, and commands each of them can be for
+const MAX_PRESETS = 50;
+const MAX_PRESET_COMMANDS = 20;
 // Config hashes remembered for each experience (see configWanted), and for the version each of its places is on
 const MAX_CONFIG_HASHES = 5;
 // Places of an experience whose version is kept track of (see placeVersions)
@@ -31,7 +57,7 @@ const MAX_PLACES = 200;
 // Around an update, servers on the old and the new version can start in either order
 const UPDATE_OVERLAP = 10 * MINUTE;
 // Rows an experience can have stored. Past these, rows it already has are still updated, but no new ones are added.
-const MAX_STORED = { infractions: 250_000, staff: 5000, importedLogs: 100_000 };
+const MAX_STORED = { infractions: 250_000, staff: 5000, importedLogs: 100_000, notes: 50_000, tickets: 20_000 };
 // Stored rows are counted at most every 10 minutes. In between, rows added are added to the count.
 const STORED_COUNT_TTL = 10 * MINUTE;
 // "Permanent", "7 Days", or "7 Day(s)" as SRX V3's Ban command writes it, with decimals allowed ("0.5 Day(s)")
@@ -55,7 +81,7 @@ const resultDespiteDuplicates = (err) => {
 // ---------- how many rows an experience has stored ----------
 
 const storedCounts = createCache(10_000);
-const STORED_MODELS = { infractions: SrxInfraction, staff: SrxStaff, importedLogs: SrxImportedLog };
+const STORED_MODELS = { infractions: SrxInfraction, staff: SrxStaff, importedLogs: SrxImportedLog, notes: SrxNote, tickets: SrxTicket };
 
 // Whether an experience can add more rows of `kind` (one of MAX_STORED)
 async function hasRoom(kind, universeId) {
@@ -69,6 +95,32 @@ async function hasRoom(kind, universeId) {
 function countStored(kind, universeId, change) {
   const entry = storedCounts.peek(`${kind}:${universeId}`);
   if (entry && change) entry.value.count = Math.max(0, entry.value.count + change);
+}
+
+// Does bulk writes. Returns how many rows were new, and the writes that failed because someone else added the same row at the
+// same moment. (With the driver: Mongoose puts more than 10 writes in another order, so its errors point at the wrong ones.)
+async function tryWrites(model, writes) {
+  try {
+    return { added: (await model.collection.bulkWrite(writes, { ordered: false })).upsertedCount, duplicates: [] };
+  } catch (err) {
+    const failed = [].concat(err.writeErrors ?? []);
+    if (!failed.length || failed.some(({ code }) => code !== 11000)) throw err;
+    return { added: err.result?.upsertedCount ?? 0, duplicates: failed.map(({ index }) => writes[index]) };
+  }
+}
+
+// Writes updates to an experience's rows of `kind`. Once it has as many as it can store, the ones it has are still updated
+// but no new ones are added. Returns { full, added }: whether that's the case, and how many were new.
+async function writeRows(kind, universeId, ops) {
+  if (!ops.length) return { full: false, added: 0 };
+  const full = ops.some((op) => op.updateOne?.upsert) && !(await hasRoom(kind, universeId));
+  const writes = full ? ops.map((op) => (op.updateOne?.upsert ? { updateOne: { ...op.updateOne, upsert: false } } : op)) : ops;
+  const first = await tryWrites(STORED_MODELS[kind], writes);
+  // Once more, now that those rows are there to be updated: MongoDB does that by itself, but Azure DocumentDB doesn't
+  const again = first.duplicates.length ? await tryWrites(STORED_MODELS[kind], first.duplicates) : { added: 0 };
+  const added = first.added + again.added;
+  countStored(kind, universeId, added);
+  return { full, added };
 }
 
 // ---------- the settings a game sends ----------
@@ -141,6 +193,25 @@ const gameActions = (experience) => (Array.isArray(experience.config?.actions) ?
 
 const cleanTheme = (theme) => (isObject(theme) ? { assetId: assetId(theme.assetId), transparency: fraction(theme.transparency) } : null);
 
+// A reason staff can pick instead of typing one: { name, reason, days, commands }, with `days` null for permanent. One with
+// a duration that can't be read is left out: taken as permanent, it'd ban people for good.
+function cleanPreset(preset) {
+  const name = clip(preset?.name, 50);
+  if (!isObject(preset) || !name) return null;
+  const days = preset.days == null ? null : parseInteger(preset.days, 1, MAX_DAYS);
+  if (days === null && preset.days != null) return null;
+  const commands = list(preset.commands, MAX_PRESET_COMMANDS).map((command) => clip(command, 50)).filter(Boolean);
+  return { name, reason: clip(preset.reason, MAX_REASON, { multiline: true }) || name, days, commands: [...new Set(commands)] };
+}
+
+// The settings that came with SRX 3.5. They're null when the game doesn't send them, which leaves what they're for off.
+const cleanStaffTools = ({ presetReasons, notes, tickets, alerts }) => ({
+  presetReasons: Array.isArray(presetReasons) ? list(presetReasons, MAX_PRESETS).map(cleanPreset).filter(Boolean) : null,
+  notes: isObject(notes) ? { enabled: bool(notes.enabled), minRank: rankId(notes.minRank), deleteRank: rankId(notes.deleteRank) } : null,
+  tickets: isObject(tickets) ? { enabled: bool(tickets.enabled), minRank: rankId(tickets.minRank) } : null,
+  alerts: isObject(alerts) ? { enabled: bool(alerts.enabled) } : null,
+});
+
 function cleanConfig(config) {
   const binds = isObject(config.rankBinds) ? config.rankBinds : {};
   return {
@@ -161,6 +232,7 @@ function cleanConfig(config) {
     defaultTheme: cleanTheme(config.defaultTheme),
     datastoreName: clip(config.datastoreName, 50) || null,
     excludeAltsInBans: bool(config.excludeAltsInBans),
+    ...cleanStaffTools(config),
   };
 }
 
@@ -225,7 +297,8 @@ function knownConfigHashes(experience) {
 // only outdated ones are left, they do take the place of settings that nothing runs any more, like a test's.
 function configWanted(experience, places, server, others) {
   if (!experience.config) return true;
-  if (server.configHash === experience.configHash) return false;
+  // Settings that an older copy of this website stored are missing what came with SRX 3.5, so they're asked for once more
+  if (server.configHash === experience.configHash) return experience.config.notes === undefined && runsSince(server.version, STAFF_TOOLS);
   // Servers from before servers' config hashes were kept may be running the stored settings
   const runsStored = (other) => other.configHash == null || other.configHash === experience.configHash;
   const currentHashes = ({ placeId }) => places.find((place) => place.placeId === placeId).configHashes;
@@ -305,7 +378,7 @@ async function saveStaff(universeId, entries, removed, now, { outdated = false }
 // ---------- infractions ----------
 
 // Unix seconds from a game, or now if it's missing or impossible
-function infractionTime(value) {
+function gameTime(value) {
   const time = typeof value === 'string' ? Number(value) : value;
   const now = unixNow();
   return Number.isFinite(time) && time > 0 && time < now + 24 * 60 * 60 ? Math.floor(time) : now;
@@ -329,14 +402,14 @@ function cleanInfraction(item, { maxText = 1000 } = {}) {
     reason: clip(item.reason, maxText, { multiline: true }),
     duration: clip(item.duration, 64),
     staffId: parseId(item.staffId),
-    time: infractionTime(item.time),
+    time: gameTime(item.time),
     deletable: bool(item.deletable),
     source: clip(item.source, 16) || 'game',
   };
 }
 
-// An SRX DataStore record ({ [id]: { StaffMemberID, InfractionType, ... } }, as JSON text) as a list of infractions
-function parseDataStoreInfractions(value) {
+// The records in an SRX DataStore entry ({ [id]: { ... } }, as JSON text), as up to `max` [id, record] pairs
+function dataStoreRecords(value, max) {
   let data = value;
   if (typeof value === 'string') {
     try {
@@ -347,23 +420,41 @@ function parseDataStoreInfractions(value) {
   }
   if (!isObject(data)) return [];
   return Object.entries(data)
-    .slice(0, 500)
+    .slice(0, max)
+    .filter(([, record]) => isObject(record));
+}
+
+// Gives `save` what the game's DataStore has on a player in `scope`, with an Open Cloud key that can read it. Returns
+// whether that worked, or null without such a key.
+async function readDataStore(experience, scope, userId, save) {
+  const dataStore = experience.config?.datastoreName;
+  const apiKey = experience.openCloud?.permissions?.datastores && dataStore ? openCloud.openCloudKey(experience) : null;
+  if (!apiKey) return null;
+  try {
+    await save(await openCloud.getDataStoreEntry(apiKey, experience.universeId, dataStore, scope, String(userId)));
+    return true;
+  } catch (err) {
+    console.error(`SRX Web Panel: reading ${scope} in ${experience.universeId} through Open Cloud failed:`, err.message);
+    return false;
+  }
+}
+
+// The infractions in a player's USERINFRACTIONS entry
+const parseDataStoreInfractions = (value) =>
+  dataStoreRecords(value, 500)
     .map(([id, record]) =>
-      isObject(record)
-        ? cleanInfraction({
-            id: typeof record.InfractionID === 'string' ? record.InfractionID : id,
-            type: record.InfractionType,
-            reason: record.Reason,
-            duration: record.Duration,
-            staffId: record.StaffMemberID,
-            time: record.InfractionTime,
-            deletable: record.CanDelete,
-            source: 'datastore',
-          })
-        : null
+      cleanInfraction({
+        id: typeof record.InfractionID === 'string' ? record.InfractionID : id,
+        type: record.InfractionType,
+        reason: record.Reason,
+        duration: record.Duration,
+        staffId: record.StaffMemberID,
+        time: record.InfractionTime,
+        deletable: record.CanDelete,
+        source: 'datastore',
+      })
     )
     .filter(Boolean);
-}
 
 // What's stored of an infraction of `targetId` (from cleanInfraction)
 function infractionFields(targetId, item, now) {
@@ -382,101 +473,207 @@ const infractionUpsert = (universeId, targetId, item, now) => ({
   updateOne: { filter: { universeId, infractionId: item.infractionId }, update: { $set: infractionFields(targetId, item, now) }, upsert: true },
 });
 
-// Writes infraction changes for an experience (from infractionUpsert, or deletions). Once it has as many infractions as
-// it can store, the ones it has are still updated but no new ones are added. Returns { full, added }: whether that's the
-// case, and how many were new.
-async function writeInfractions(universeId, ops) {
-  if (!ops.length) return { full: false, added: 0 };
-  const full = ops.some((op) => op.updateOne?.upsert) && !(await hasRoom('infractions', universeId));
-  const writes = full ? ops.map((op) => (op.updateOne?.upsert ? { updateOne: { ...op.updateOne, upsert: false } } : op)) : ops;
-  const result = await SrxInfraction.bulkWrite(writes, { ordered: false }).catch(resultDespiteDuplicates);
-  const added = result?.upsertedCount ?? 0;
-  countStored('infractions', universeId, added);
-  return { full, added };
-}
+// Writes infraction changes for an experience (from infractionUpsert, or deletions), see writeRows
+const writeInfractions = (universeId, ops) => writeRows('infractions', universeId, ops);
 
 const saveInfractions = (universeId, targetId, items, now) =>
   writeInfractions(universeId, items.map((item) => infractionUpsert(universeId, targetId, item, now)));
 
-// ---------- actions ----------
+// ---------- notes and help tickets, as far as actions change them (see notes.js and helpTickets.js) ----------
 
-// The action types added in SRX 3.2: game servers on older versions can't run them
-const CROSS_SERVER_ACTIONS = ['setRank', 'command'];
-
-// Whether a game server's SRX version (like "3.2.0", from X-SRX-Version) runs CROSS_SERVER_ACTIONS. One it can't read
-// counts as older.
-function runsCrossServerActions(version) {
-  const match = /^v?(\d+)\.(\d+)/.exec(typeof version === 'string' ? version.trim() : '');
-  if (!match) return false;
-  const [major, minor] = [Number(match[1]), Number(match[2])];
-  return major > 3 || (major === 3 && minor >= 2);
-}
-
-// Actions a game server can claim: waiting, or claimed by a server that didn't finish them in time. While an
-// experience's servers run different SRX versions, the ones older than 3.2 (`version`) leave the actions only 3.2 and
-// later can run to the others.
-const claimableFilter = (universeId, now, version) => ({
-  universeId,
-  attempts: { $lt: MAX_ATTEMPTS },
-  $or: [{ status: 'pending' }, { status: 'claimed', leaseUntil: { $lt: now } }],
-  ...(runsCrossServerActions(version) ? {} : { type: { $nin: CROSS_SERVER_ACTIONS } }),
+// Marks an answer from the website as sent. `shown` is what the player saw, when Roblox's filter changed it.
+const sentAnswer = (shown, now) => ({
+  $set: { 'answers.$.state': 'sent', ...(shown ? { 'answers.$.shown': shown } : {}), updatedAt: now },
+  $unset: { 'answers.$.error': 1 },
 });
 
-// Marks the action matching `filter` as completed or failed, in its log entry too. A failed action's infraction didn't
-// happen (unless Open Cloud already applied it), and a failed deletion leaves its infraction in place.
-async function finishAction(filter, { ok, error = null, result = null }, now) {
-  const action = await SrxAction.findOneAndUpdate(
-    filter,
-    {
-      $set: {
-        status: ok ? 'completed' : 'failed',
-        error: ok ? null : error,
-        result,
-        completedAt: now,
-        expiresAt: new Date(now.getTime() + ACTION_RETENTION),
-        leaseUntil: null,
-      },
-    },
-    { new: true, lean: true }
-  );
-  const infractionId = action?.params?.infractionId;
-  if (action && !ok && infractionId) {
-    if (action.type === 'deleteInfraction') {
-      await unlessDown(SrxInfraction.updateOne({ universeId: action.universeId, infractionId }, { $unset: { deletedAt: 1, deletedBy: 1 } }), null);
-    } else if (INFRACTION_TYPES[action.type] && !action.params.appliedViaCloud) {
-      await unlessDown(SrxInfraction.updateOne({ universeId: action.universeId, infractionId, deletedAt: null }, { $set: { deletedAt: now } }), null);
-    }
+// How an answer went that a game server was asked to send. The ticket may have said so already, when the game reported it
+// with the answer in it: then it was sent, even if the last try to do so again failed.
+function settleAnswer({ universeId, params, result, error }, ok, now) {
+  const { ticketId, answerId, text } = params;
+  if (ok) {
+    const shown = reportedStaffText(result?.shown);
+    return SrxTicket.updateOne({ universeId, ticketId, 'answers.id': answerId }, sentAnswer(shown === text ? null : shown, now));
   }
-  if (action) await logActionResult(action);
-  return action;
+  return SrxTicket.updateOne(
+    { universeId, ticketId, answers: { $elemMatch: { id: answerId, state: 'waiting' } } },
+    { $set: { 'answers.$.state': 'failed', 'answers.$.error': error === 'lease_expired' ? 'No game server sent it in time.' : error, updatedAt: now } }
+  );
 }
 
-// Actions whose lease ran out on their last attempt have failed
-async function failExpiredLeases(universeId, now) {
-  const expired = await SrxAction.find(
-    { universeId, status: 'claimed', leaseUntil: { $lt: now }, attempts: { $gte: MAX_ATTEMPTS } },
-    { _id: 1, claimedBy: 1 }
-  )
-    .limit(100)
-    .lean();
-  for (const action of expired) {
-    await finishAction({ _id: action._id, status: 'claimed', claimedBy: action.claimedBy }, { ok: false, error: 'lease_expired' }, now);
+// A note that didn't make it to the game is gone from the website too, unless the game has said since that it has it. Then
+// it only couldn't say how the action went. If it only says so later, the note is added again: that's why nothing is kept of
+// it, unless someone had deleted it. Then it stays deleted, whatever becomes of that action.
+async function undoNote({ universeId, params, createdAt }, now) {
+  const note = { universeId, noteId: params.noteId, updatedAt: createdAt };
+  const { deletedCount } = await SrxNote.deleteOne({ ...note, deletedAt: null });
+  countStored('notes', universeId, -deletedCount);
+  if (!deletedCount) await SrxNote.updateOne(note, { $set: { deletedAt: now }, $unset: { text: 1 } });
+}
+
+// A note that couldn't be deleted is still there, unless something else deleted it in the meantime. The website deletes a
+// note at the same moment as it queues the action for it.
+const restoreNote = ({ universeId, params, createdAt }) =>
+  SrxNote.updateOne({ universeId, noteId: params.noteId, deletedAt: createdAt }, { $unset: { deletedAt: 1, deletedBy: 1 } });
+
+// Once notes are deleted in the game too, what they said is deleted for good, also from the actions they were written with.
+// That there was one is remembered, so nothing that still has it (an older backup, a server that's late) brings it back.
+async function forgetNotes(universeId, noteIds) {
+  if (!noteIds.length) return;
+  await SrxNote.updateMany({ universeId, noteId: { $in: noteIds }, deletedAt: { $ne: null } }, { $unset: { text: 1 } });
+  await SrxAction.updateMany({ universeId, type: 'addNote', 'params.noteId': { $in: noteIds } }, { $unset: { 'params.text': 1, 'result.shown': 1 } });
+}
+
+// A note that's gone in the game is gone here too, even if another game server said just before that it couldn't delete it
+async function confirmDeletion({ universeId, params, actor }, now) {
+  await SrxNote.updateOne({ universeId, noteId: params.noteId }, { $set: { deletedAt: now, deletedBy: actor?.userId ?? null } });
+  await forgetNotes(universeId, [params.noteId]);
+}
+
+// ---------- actions ----------
+
+// Whether a game server's SRX version (like "3.2.0", from X-SRX-Version) is `since` ([major, minor]) or newer. One it can't
+// read counts as older.
+function runsSince(version, [major, minor]) {
+  const match = /^v?(\d+)\.(\d+)/.exec(typeof version === 'string' ? version.trim() : '');
+  if (!match) return false;
+  return Number(match[1]) > major || (Number(match[1]) === major && Number(match[2]) >= minor);
+}
+
+// The action types a game server on SRX `version` is too old for
+const tooNewFor = (version) => ADDED_ACTIONS.filter(({ since }) => !runsSince(version, since)).flatMap(({ types }) => types);
+
+// Actions a game server can claim: waiting, or claimed by a server that didn't finish them in time. While an
+// experience's servers run different SRX versions, the older ones leave the actions they can't run to the others. While the
+// history can't be reached, HISTORY_ACTIONS wait too: servers couldn't say how those went, so they'd go around until their
+// attempts are used up.
+function claimableFilter(universeId, now, version) {
+  const left = [...tooNewFor(version), ...(isArchiveConnected() ? [] : HISTORY_ACTIONS)];
+  return {
+    universeId,
+    attempts: { $lt: MAX_ATTEMPTS },
+    $or: [{ status: 'pending' }, { status: 'claimed', leaseUntil: { $lt: now } }],
+    ...(left.length ? { type: { $nin: left } } : {}),
+  };
+}
+
+// Changes what an action that's over is about. An infraction or note of a failed action didn't happen (unless Open Cloud
+// already applied the infraction), a failed deletion leaves what it's about in place, what a deleted note said is forgotten,
+// and an answer to a help ticket was sent or not. This can run more than once for an action, even with different outcomes
+// when two game servers had it: then the one that did it is right.
+async function settleAction(action, ok, now) {
+  const { type, universeId, params } = action;
+  const infractionId = params?.infractionId;
+  if (type === 'answerTicket') await settleAnswer(action, ok, now);
+  else if (type === 'deleteNote') await (ok ? confirmDeletion(action, now) : restoreNote(action));
+  else if (ok) return;
+  else if (type === 'addNote') await undoNote(action, now);
+  else if (type === 'deleteInfraction' && infractionId) {
+    await SrxInfraction.updateOne({ universeId, infractionId }, { $unset: { deletedAt: 1, deletedBy: 1 } });
+  } else if (INFRACTION_TYPES[type] && infractionId && !params.appliedViaCloud) {
+    await SrxInfraction.updateOne({ universeId, infractionId, deletedAt: null }, { $set: { deletedAt: now } });
   }
 }
+
+// The same for HISTORY_ACTIONS, before they're over. While the history can't be reached this throws, so they can be settled
+// later. Any other error is only logged: it wouldn't get better by trying again, which would hold up the game server.
+async function settleInHistory(action, ok, now) {
+  try {
+    await settleAction(action, ok, now);
+  } catch (err) {
+    if (isDown(err)) throw err;
+    console.error(`SRX Web Panel: settling a ${action.type} in experience ${action.universeId} failed:`, err.message);
+  }
+}
+
+// Marks an action as completed or failed, if the server that claimed it still has it. Returns it then, otherwise null.
+async function markFinished({ _id, type, claimedBy }, { ok, error, result }, now) {
+  const claim = { _id, status: 'claimed', claimedBy: claimedBy ?? null };
+  const mark = (filter, kept) =>
+    SrxAction.findOneAndUpdate(
+      filter,
+      {
+        $set: {
+          status: ok ? 'completed' : 'failed',
+          error: ok ? null : error,
+          result: kept,
+          completedAt: now,
+          expiresAt: new Date(now.getTime() + ACTION_RETENTION),
+          leaseUntil: null,
+        },
+      },
+      { new: true, lean: true }
+    );
+  if (type !== 'addNote' || !isObject(result)) return mark(claim, result);
+  // What a note said is gone from its action once it was deleted (see forgetNotes), and this can come later than that. Then
+  // what Roblox's filter made of it isn't kept either.
+  const { shown, ...rest } = result;
+  return (await mark({ ...claim, 'params.text': { $exists: true } }, result)) ?? mark(claim, rest);
+}
+
+// Finishes an action a game server has claimed: marks it as completed or failed, in its log entry too, and changes what
+// it's about. Returns it, or null when that server doesn't have it any more. With HISTORY_ACTIONS, what they're about comes
+// first, so it can't be missed: while the history can't be reached this throws, and the action is still the server's.
+async function finishAction(action, { ok, error = null, result = null }, now) {
+  const settlesFirst = HISTORY_ACTIONS.includes(action.type);
+  if (settlesFirst) await settleInHistory({ ...action, error, result }, ok, now);
+  const finished = await markFinished(action, { ok, error, result }, now);
+  if (!finished) return null;
+  if (!settlesFirst) await unlessDown(settleAction(finished, ok, now), null);
+  await logActionResult(finished);
+  return finished;
+}
+
+// Actions whose lease ran out on their last attempt have failed (and so have ones that were still waiting when their
+// experience was disconnected, see dropWaitingActions). HISTORY_ACTIONS are left for later while the history can't be reached.
+async function failExpiredLeases(universeId, now) {
+  const expired = await SrxAction.find({
+    universeId,
+    status: 'claimed',
+    leaseUntil: { $lt: now },
+    attempts: { $gte: MAX_ATTEMPTS },
+    ...(isArchiveConnected() ? {} : { type: { $nin: HISTORY_ACTIONS } }),
+  })
+    .limit(100)
+    .lean();
+  try {
+    for (const action of expired) await finishAction(action, { ok: false, error: action.error ?? 'lease_expired' }, now);
+  } catch (err) {
+    if (!isDown(err)) throw err;
+    reportDown(err);
+  }
+}
+
+// What an action is about, for WAITS_FOR: the ticket or note, and what's done with that first
+const subjectOf = ({ params }, first) => `${first} ${params?.ticketId ?? params?.noteId}`;
 
 // Claims up to `limit` actions for a game server (on SRX `version`), oldest first. Each one is claimed atomically, so no
 // two servers get it.
 async function claimActions(universeId, jobId, limit, now, version) {
   await failExpiredLeases(universeId, now);
+  const claimable = claimableFilter(universeId, now, version);
+  const fields = { type: 1, 'params.ticketId': 1, 'params.noteId': 1 };
+  const waiting = await SrxAction.find(claimable, fields).lean();
+  // What some of them wait for. That's older than they are, so looking for it after them finds all that isn't over yet.
+  const before = waiting.some(({ type }) => WAITS_FOR[type])
+    ? await SrxAction.find({ universeId, status: { $in: ['pending', 'claimed'] }, type: { $in: Object.values(WAITS_FOR) } }, fields).lean()
+    : [];
+  const unfinished = new Map(before.map((action) => [String(action._id), subjectOf(action, action.type)]));
   const claimed = [];
   while (claimed.length < limit) {
+    const waitedFor = new Set(unfinished.values());
+    const free = waiting.filter((action) => !waitedFor.has(subjectOf(action, WAITS_FOR[action.type]))).map(({ _id }) => _id);
+    if (!free.length) break;
     const action = await SrxAction.findOneAndUpdate(
-      claimableFilter(universeId, now, version),
+      // Not any that came in since, as nobody looked at whether those have to wait
+      { ...claimable, _id: { $in: free } },
       { $set: { status: 'claimed', claimedBy: jobId, leaseUntil: new Date(now.getTime() + LEASE) }, $inc: { attempts: 1 } },
       { sort: { createdAt: 1 }, new: true, lean: true }
     );
     if (!action) break;
     claimed.push(action);
+    // Servers run what they get one at a time and in this order, so the ones that wait for it can go along
+    unfinished.delete(String(action._id));
   }
   return claimed;
 }
@@ -522,12 +719,45 @@ const gameAction = (action) => ({
 // An action as the panel shows it
 const webAction = (action) => ({
   ...gameAction(action),
+  via: action.via === 'discord' ? 'discord' : 'web',
   status: action.status,
   attempts: action.attempts ?? 0,
   error: action.error ?? null,
   result: action.result ?? null,
   completedAt: action.completedAt ? new Date(action.completedAt).toISOString() : null,
 });
+
+// The same for someone with `permissions` on the panel: what notes and answers to help tickets say (and what Roblox's
+// filter made of it) is left out for people who can't read those
+function webActionFor(action, permissions) {
+  const shown = webAction(action);
+  const needed = PRIVATE_ACTIONS[action.type];
+  if (!needed || permissions[needed]) return shown;
+  const { text, ...params } = shown.params;
+  const result = isObject(shown.result) ? Object.fromEntries(Object.entries(shown.result).filter(([key]) => key !== 'shown')) : shown.result;
+  return { ...shown, params, result };
+}
+
+// Deletes the actions of an experience that haven't run yet, for when it's disconnected. HISTORY_ACTIONS go once the notes
+// and answers they're about say that they didn't happen. While the history can't be reached, only what that takes is kept of
+// them, as if no server had finished them in time: so failExpiredLeases sees to them once the experience is connected again,
+// and nobody gets to see those notes and answers before that.
+async function dropWaitingActions(universeId) {
+  const waiting = { universeId, status: { $in: ['pending', 'claimed'] } };
+  await SrxAction.deleteMany({ ...waiting, type: { $nin: HISTORY_ACTIONS } });
+  await SrxAction.updateMany(waiting, {
+    $set: { status: 'claimed', claimedBy: null, attempts: MAX_ATTEMPTS, leaseUntil: new Date(0), hidden: true, error: DISCONNECTED },
+    $unset: { actor: 1, targetId: 1, targetName: 1, 'params.text': 1 },
+  });
+  if (!isArchiveConnected()) return;
+  const now = new Date();
+  const drop = async (action) => {
+    await settleInHistory(action, false, now);
+    await SrxAction.deleteOne({ _id: action._id });
+  };
+  const dropped = await SrxAction.find({ ...waiting, error: DISCONNECTED }).lean();
+  await Promise.all(dropped.map((action) => unlessDown(drop(action), null)));
+}
 
 // ---------- game servers ----------
 
@@ -566,11 +796,15 @@ module.exports = {
   listedFilter,
   countFinishedActions,
   deleteFinishedActions,
+  dropWaitingActions,
   SERVER_TIMEOUT,
   MAX_ATTEMPTS,
   MAX_STORED,
+  MAX_REASON,
+  MAX_DAYS,
   INFRACTION_TYPES,
   WEB_ACTIONS,
+  HISTORY_ACTIONS,
   cleanConfig,
   gameActions,
   configIndex,
@@ -581,16 +815,22 @@ module.exports = {
   cleanStaffList,
   isStaffEntry,
   saveStaff,
+  gameTime,
   cleanInfraction,
+  dataStoreRecords,
+  readDataStore,
   parseDataStoreInfractions,
   banSeconds,
   banDuration,
   hasRoom,
   countStored,
+  writeRows,
   infractionFields,
   infractionUpsert,
   writeInfractions,
   saveInfractions,
+  sentAnswer,
+  forgetNotes,
   ignoreDuplicates,
   claimableFilter,
   claimActions,
@@ -598,6 +838,7 @@ module.exports = {
   failExpiredLeases,
   gameAction,
   webAction,
+  webActionFor,
   freshServers,
   hasServers,
   serverOf,

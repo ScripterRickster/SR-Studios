@@ -68,6 +68,16 @@ const experienceSchema = new mongoose.Schema({
     permissions: { bans: Boolean, datastores: Boolean, messaging: Boolean },
     updatedAt: Date,
   },
+  // The Discord channel that staff alerts go to, as a webhook of our Discord app (see web/srx/alerts.js)
+  discordAlerts: {
+    webhookId: String,
+    // AES-256-GCM encrypted, like the Open Cloud key. Never sent to the browser.
+    encryptedToken: String,
+    guildId: String,
+    channelId: String,
+    connectedBy: { robloxId: String, username: String },
+    connectedAt: Date,
+  },
 });
 experienceSchema.index({ 'creator.type': 1, 'creator.id': 1 });
 experienceSchema.index({ bindUsers: 1 });

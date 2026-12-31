@@ -140,6 +140,8 @@ async function robloxFetch(url, { method = 'GET', body } = {}) {
 }
 
 const imageUrl = (url) => (typeof url === 'string' && ROBLOX_IMAGE.test(url) ? url : null);
+// Lookups that fail only take away extra details, like avatars
+const orEmpty = (promise) => promise.catch(() => new Map());
 const caches = {
   universes: createCache(2000),
   icons: createCache(5000),
@@ -406,10 +408,19 @@ function getPermissions(experience, rank) {
   // For what has a lowest rank of its own. "owner" isn't one, so it leaves nobody else.
   const isAtLeast = (lowest) => owner || (Boolean(rank) && Number.isInteger(lowest) && rank.id >= lowest);
   const { deleteLogs, manageInfractions } = experience.webPermissions ?? {};
+  // Off for everyone, the owner too, unless the game has them turned on (SRX before 3.5 doesn't have them). They're only for
+  // ranks that are staff in the game: others, like VIPs, can have the panel too.
+  const { notes, tickets } = experience.config ?? {};
+  const isStaff = owner || rank?.isStaff === true;
+  const canUseNotes = notes?.enabled === true && isStaff && isAtLeast(notes.minRank);
   const permissions = Object.fromEntries(Object.entries(PERMISSION_COMMANDS).map(([key, name]) => [key, canRun(name)]));
   return {
     ...permissions,
     manageInfractions: isAtLeast(manageInfractions ?? experience.config?.manageInfractionRank),
+    notes: canUseNotes,
+    // Other people's: everyone can delete their own
+    deleteNotes: canUseNotes && isAtLeast(notes.deleteRank),
+    tickets: tickets?.enabled === true && isStaff && isAtLeast(tickets.minRank),
     deleteLogs: isAtLeast(deleteLogs),
     manageConnection: owner,
     commands: commands.filter((command) => command.crossServer && canRun(command.name)).map((command) => command.name),
@@ -509,6 +520,7 @@ module.exports = {
   OWNER_RANK,
   STAFF_RECORD_TRUST,
   createCache,
+  orEmpty,
   getUniverse,
   getUniverses,
   getGameIcons,

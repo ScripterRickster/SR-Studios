@@ -55,8 +55,9 @@ function robloxAuthorizeUrl(flow, prompt) {
 
 // Starts signing in with `provider` ('discord' or 'roblox') and returns the URL to send the browser to, or null when
 // too many sign-ins are in progress. The state starts with `prefix`, which tells the callbacks what the sign-in is for,
-// and `data` comes back with it. `prompt` is passed on to Discord or Roblox.
-function beginOAuth(res, provider, prefix, data, { prompt } = {}) {
+// and `data` comes back with it. `prompt` is passed on to Discord or Roblox, and `scope` to Discord, for asking it for
+// something other than who's signing in.
+function beginOAuth(res, provider, prefix, data, { prompt, scope } = {}) {
   const now = Date.now();
   for (const [id, flow] of flows) {
     if (flow.expiresAt < now) flows.delete(id);
@@ -68,7 +69,7 @@ function beginOAuth(res, provider, prefix, data, { prompt } = {}) {
   flows.set(id, flow);
   const { cookie, path } = PROVIDERS[provider];
   res.cookie(cookie, id, { ...cookieOptions(path), maxAge: FLOW_TTL });
-  return provider === 'discord' ? discordAuthorizeUrl(flow.state, prompt) : robloxAuthorizeUrl(flow, prompt);
+  return provider === 'discord' ? discordAuthorizeUrl(flow.state, { prompt, scope }) : robloxAuthorizeUrl(flow, prompt);
 }
 
 // The sign-in coming back to `provider`'s callback, if this browser started it and it hasn't expired, otherwise null.
