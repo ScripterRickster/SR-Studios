@@ -2,6 +2,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const express = require('express');
+const { isDown } = require('../db');
 const SiteProducts = require('../models/SiteProducts');
 const { BADGE_COLORS, renderProductGroups } = require('../../website/products');
 const { requireOwner } = require('./auth');
@@ -139,6 +140,15 @@ function cleanGroups(groups) {
 
 const DEFAULTS = cleanGroups(require('./defaultProducts'));
 
+// What the card of SR City Builder said by default while it was called SR Road Builder, before its version 3
+const ROAD_BUILDER = {
+  id: 'sr-road-builder',
+  name: 'SR Road Builder',
+  tagline: 'A Roblox Studio plugin that auto-generates roads and related infrastructure with ease.',
+  note: 'Builds roads, intersections, highway ramps and roundabouts from points you place. Join the Discord to follow its progress.',
+  icon: '/images/products/road-builder.webp',
+};
+
 // The saved products ({ version, groups }), kept in memory once they've loaded
 let current = null;
 let loading = null;
@@ -146,10 +156,43 @@ let loading = null;
 // down, and loading carries on being retried in the background.
 let gaveUpAt = 0;
 
+// Puts SR City Builder's name, text and icon on the saved card of SR Road Builder. Each one is only replaced where it's
+// still the old default, so whatever the owner wrote stays, and it's only ever done once, so the owner can change them
+// back too. The version goes up like with every save, so an editor that was already open can't save the old ones again.
+async function renameRoadBuilder() {
+  const { id, ...before } = ROAD_BUILDER;
+  const now = DEFAULTS.flatMap((group) => group.products).find((product) => product.id === id);
+  const fields = Object.keys(before);
+  const { modifiedCount } = await SiteProducts.updateOne(
+    { _id: DOCUMENT_ID, migrations: { $ne: 'city-builder' } },
+    {
+      $set: {
+        updatedAt: new Date(),
+        ...Object.fromEntries(fields.map((field) => [`groups.$[].products.$[${field}].${field}`, now[field]])),
+      },
+      $push: { migrations: 'city-builder' },
+      $inc: { version: 1 },
+    },
+    // One for each field, like { 'name.id': 'sr-road-builder', 'name.name': 'SR Road Builder' }
+    { arrayFilters: fields.map((field) => ({ [`${field}.id`]: id, [`${field}.${field}`]: before[field] })) }
+  );
+  if (modifiedCount) console.log("Website products updated for SR City Builder's new name");
+}
+
+async function findSavedProducts() {
+  try {
+    await renameRoadBuilder();
+  } catch (err) {
+    // Loading is tried again later if the database is down. Anything else doesn't keep the saved products off the page.
+    if (isDown(err)) throw err;
+    console.error("Renaming SR Road Builder in the website's products failed:", err);
+  }
+  return SiteProducts.findById(DOCUMENT_ID).lean();
+}
+
 // Starts loading the saved products from the database, unless that's already happening. Never rejects.
 function loadProducts() {
-  loading ??= SiteProducts.findById(DOCUMENT_ID)
-    .lean()
+  loading ??= findSavedProducts()
     .then((saved) => {
       current = saved ? { version: saved.version ?? 0, groups: saved.groups } : { version: 0, groups: DEFAULTS };
     })
