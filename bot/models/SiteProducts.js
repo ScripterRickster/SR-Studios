@@ -40,6 +40,8 @@ module.exports = mongoose.model(
     _id: String,
     // Goes up with every save, so saves made from an out-of-date copy can be refused
     version: Number,
+    // One-time changes that have already been made to them (see renameRoadBuilder in web/products.js)
+    migrations: [String],
     groups: [groupSchema],
     updatedAt: Date,
   })

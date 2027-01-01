@@ -1,5 +1,5 @@
-// The products on the home page until the owner saves their own from the website: the ones it showed before they
-// could be edited there.
+// The products on the home page until the owner saves their own from the website, and while the saved ones can't be
+// loaded. Changing them here doesn't change the saved ones (see renameRoadBuilder in products.js).
 module.exports = [
   {
     id: 'released',
@@ -9,6 +9,22 @@ module.exports = [
     dimmed: false,
     products: [
       {
+        // Its ID is still from when it was called SR Road Builder: saved products are found by it
+        id: 'sr-road-builder',
+        name: 'SR City Builder',
+        tagline: 'A Roblox Studio plugin that auto-generates roads, rails, buildings and airports with ease. Formerly SR Road Builder.',
+        note: 'Builds roads, intersections, highway ramps, buildings, runways, heliports, and so much more, with just the click of your mouse. Comes with AI traffic, trains, planes and helicopters.',
+        icon: '/images/products/city-builder.webp',
+        accent: '#2fbf71',
+        featured: true,
+        badges: [{ label: 'Newest Release', color: 'green' }],
+        links: [
+          { label: 'DevForum Post', url: 'https://devforum.roblox.com/t/sr-road-builder/5036005' },
+          { label: 'GitHub Repository', url: 'https://github.com/ScripterRickster/Road-Builder' },
+          { label: 'Releases', url: 'https://github.com/ScripterRickster/Road-Builder/releases' },
+        ],
+      },
+      {
         id: 'srx-admin-system',
         name: 'SRX Admin System',
         tagline: 'A free, un-obfuscated, modular, modern and clean admin system with a ton of features.',
@@ -16,7 +32,7 @@ module.exports = [
         icon: '/images/products/srx-admin-system.webp',
         accent: '#2b7bff',
         featured: true,
-        badges: [{ label: 'Latest', color: 'blue' }],
+        badges: [],
         links: [
           {
             label: 'DevForum Post',
@@ -86,25 +102,7 @@ module.exports = [
     open: false,
     compact: false,
     dimmed: false,
-    products: [
-      {
-        id: 'sr-road-builder',
-        name: 'SR Road Builder',
-        tagline: 'A Roblox Studio plugin that auto-generates roads and related infrastructure with ease.',
-        note: 'Builds roads, intersections, highway ramps and roundabouts from points you place. Join the Discord to follow its progress.',
-        icon: '/images/products/road-builder.webp',
-        accent: '#2fbf71',
-        featured: true,
-        badges: [
-          { label: 'Beta', color: 'peach' },
-          { label: 'Coming Soon', color: 'green' },
-        ],
-        links: [
-          { label: 'GitHub Repository', url: 'https://github.com/ScripterRickster/Road-Builder' },
-          { label: 'Releases', url: 'https://github.com/ScripterRickster/Road-Builder/releases' },
-        ],
-      },
-    ],
+    products: [],
   },
   {
     id: 'discontinued',
