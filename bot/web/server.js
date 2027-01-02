@@ -6,6 +6,7 @@ const createTicketsRouter = require("./tickets");
 const { createAuthRouter } = require("./auth");
 const { createAccountRouter } = require("./account");
 const { createProductsRouter, sendHomePage, loadProducts } = require("./products");
+const sendCityBuilderRelease = require("./cityBuilder");
 const { createSrxRouter } = require("./srx");
 const { DISCORD_CALLBACK_PATH } = require("./common");
 const { ROBLOX_CALLBACK_PATH, isRobloxLoginConfigured } = require("./oauth");
@@ -58,6 +59,9 @@ function startWebServer(client) {
 
   // The products on the home page, which the owner can edit on the website
   server.use("/api/products", createProductsRouter());
+
+  // The latest release of the City Builder plugin, which tells people in Roblox Studio when there's a newer one
+  server.get("/api/city-builder/release", sendCityBuilderRelease);
 
   // Log-ins, account links and channels picked for the SRX Web Panel's alerts come back to verification's callbacks, so
   // they're picked out before verification
