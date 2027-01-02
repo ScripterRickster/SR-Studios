@@ -22,7 +22,7 @@ let last = null;
 let token = process.env.githubtoken?.trim().match(/^[\x21-\x7e]+$/)?.[0];
 
 // The first `max` characters, without half an emoji at the end
-const cut = (value, max) => (typeof value === 'string' ? value.slice(0, max).toWellFormed() : '');
+const cut = (value, max) => (typeof value === 'string' ? value.slice(0, max).replace(/[\uD800-\uDBFF]$/, '') : '');
 
 // An address that has to be under `place`. Throws if it's anywhere else.
 function ownAddress(value, place) {
